@@ -11,8 +11,8 @@
 // An app is any directory directly under apps/private/recipes or apps/private/examples
 // that has a package.json. Its copy lives at <app>/vendor/connector-kit/.
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
@@ -65,33 +65,46 @@ export function kitManifest(srcDir = KIT_SRC) {
   return { kit: 'storefront-connector-kit', version, digest, files };
 }
 
-const KIT_FILE = /\.(js|d\.ts)$/;
+/** `path` with symlinks resolved through its nearest existing ancestor (the path itself may not exist yet). */
+function canonical(path) {
+  const abs = resolve(path);
+  const tail = [];
+  let head = abs;
+  while (!existsSync(head)) {
+    tail.unshift(basename(head));
+    head = dirname(head);
+  }
+  return join(realpathSync(head), ...tail);
+}
 
 /**
- * Refuse a destination that vendoring must never replace: the kit source itself, any ancestor or
- * descendant of it, or a non-empty directory that is not shaped like a kit copy (only flat .js and
- * .d.ts files). Replacing a mistaken `--to .` or `--to ~/project` would otherwise delete real files.
+ * Refuse a destination vendoring could damage. Vendoring never deletes anything: it writes the kit's
+ * own files over the destination. So the destination must not be the kit source, an ancestor or
+ * descendant of it (compared after resolving symlinks), nor hold ANY file or directory whose name is
+ * not one of the kit's files, since a same-named neighbour (say `app.js`) is not provably ours.
+ * An empty, missing or existing kit-only copy (older versions of the same files) is accepted.
  */
 export function assertVendorTarget(target, srcDir = KIT_SRC) {
-  const src = resolve(srcDir);
-  if (target === src || src.startsWith(target + sep) || target.startsWith(src + sep)) {
+  const src = canonical(srcDir);
+  const dest = canonical(target);
+  if (dest === src || src.startsWith(dest + sep) || dest.startsWith(src + sep)) {
     throw new Error(`refusing to vendor into ${target}: it is, contains or is inside the kit source`);
   }
-  if (!existsSync(target)) return;
-  if (!statSync(target).isDirectory()) throw new Error(`refusing to vendor into ${target}: not a directory`);
-  const strangers = readdirSync(target, { withFileTypes: true }).filter((e) => !(e.isFile() && KIT_FILE.test(e.name)));
+  if (!existsSync(dest)) return;
+  if (!statSync(dest).isDirectory()) throw new Error(`refusing to vendor into ${target}: not a directory`);
+  const known = new Set(listFiles(srcDir));
+  const strangers = readdirSync(dest, { withFileTypes: true }).filter((e) => !(e.isFile() && known.has(e.name)));
   if (strangers.length > 0) {
-    throw new Error(`refusing to replace ${target}: it holds files that are not a connector-kit copy (${strangers.map((e) => e.name).slice(0, 3).join(', ')}); pass an empty or kit-only directory`);
+    throw new Error(`refusing to replace ${target}: it holds ${strangers.map((e) => e.name).slice(0, 3).join(', ')}, which is not part of connector-kit; pass an empty or kit-only directory`);
   }
 }
 
-/** Copy the kit into a directory (replacing an existing kit copy), e.g. your project's vendor/connector-kit. */
+/** Write the kit into a directory that is empty, missing or an existing kit copy. Deletes nothing. */
 export function vendorTo(dir, srcDir = KIT_SRC) {
-  const target = resolve(dir);
+  const target = canonical(dir);
   assertVendorTarget(target, srcDir);
-  rmSync(target, { recursive: true, force: true });
   mkdirSync(target, { recursive: true });
-  cpSync(srcDir, target, { recursive: true });
+  cpSync(srcDir, target, { recursive: true, force: true });
   return target;
 }
 

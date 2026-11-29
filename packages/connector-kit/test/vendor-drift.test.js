@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -80,13 +80,33 @@ test('--to refuses a destination that holds other files, or the kit source and i
     assert.match(res.stderr, /refusing to vendor/);
   }
   assert.deepEqual(diffCopy(SRC), []);
-  // an existing (older) kit copy is upgraded in place, including dropping a stale kit file
+  // an existing (older) kit copy is upgraded in place
   const copy = join(project, 'vendor-copy');
   assert.equal(run('--to', copy).status, 0);
-  writeFileSync(join(copy, 'old-module.js'), '');
+  writeFileSync(join(copy, 'api.js'), 'old');
   assert.equal(run('--to', copy).status, 0);
   assert.deepEqual(diffCopy(copy), []);
   assert.equal(readFileSync(join(project, 'keep-me.txt'), 'utf8'), 'precious');
+});
+
+test('--to never deletes: an unmanaged JavaScript-only directory is refused and survives', () => {
+  const script = join(ROOT, 'packages/connector-kit/scripts/vendor.mjs');
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  const dir = mkdtempSync(join(tmpdir(), 'kit-js-only-'));
+  writeFileSync(join(dir, 'app.js'), 'sentinel');
+  writeFileSync(join(dir, 'api.js'), 'kit-named neighbour is replaced, others are not');
+  const res = run('--to', dir);
+  assert.equal(res.status, 2);
+  assert.match(res.stderr, /app\.js/);
+  assert.equal(readFileSync(join(dir, 'app.js'), 'utf8'), 'sentinel');
+  assert.equal(readFileSync(join(dir, 'api.js'), 'utf8'), 'kit-named neighbour is replaced, others are not');
+  // a symlink to the kit source is resolved before the overlap check
+  const link = join(mkdtempSync(join(tmpdir(), 'kit-link-')), 'kit');
+  symlinkSync(SRC, link);
+  const viaLink = run('--to', link);
+  assert.equal(viaLink.status, 2);
+  assert.match(viaLink.stderr, /refusing to vendor/);
+  assert.deepEqual(diffCopy(SRC), []);
 });
 
 test('recipe and example sources hold no token, signature or digest code of their own', () => {
