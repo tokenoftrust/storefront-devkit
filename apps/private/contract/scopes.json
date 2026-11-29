@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "contractVersion": "1",
-  "description": "Machine-readable V1 scope catalog for Storefront Private Apps. Every scope is least-privilege and mostly READ. The write scopes are attribution:write, into the app's own namespace; orders:write-accounting-ref, recording or idempotently replaying the external accounting or ERP reference on one issued, paid or voided manual-invoice order; inventory:write, a merchant-consented per-sku, per-location stock correction into the tenant's mirror ledger (never an order decrement, a reservation or an authoritative provider); purchasing:write, supplier and purchase-order records plus the atomic, idempotent receipts that post received stock into the same mirror ledger; fulfillment:process, which writes whole-order label-outcome and handoff facts (including the install-attested adult-signature result that fulfillment readiness reads) into platform fulfillment state, only for an order whose active assignment names the install and only after the merchant configured that install as processor and an operator released the order; and widgets:launch, a UI-launch capability that grants no data access. orders:read-recipient is the one elevated-PII read, consent-gated and audited. No scope in this catalog can reach a compliance-floor surface; see forbidden-scopes.json.",
+  "description": "Machine-readable V1 scope catalog for Storefront Private Apps. Every scope is least-privilege and mostly READ. The write scopes are attribution:write, into the app's own namespace; orders:write-accounting-ref, recording or idempotently replaying the external accounting or ERP reference on one issued, paid or voided manual-invoice order; inventory:write, a merchant-consented per-sku, per-location stock correction into the tenant's mirror ledger (never an order decrement, a reservation or an authoritative provider); purchasing:write, supplier and purchase-order records plus the atomic, idempotent receipts that post received stock into the same mirror ledger; fulfillment:process, which writes whole-order label-outcome and handoff facts (including the install-attested adult-signature result that fulfillment readiness reads) into platform fulfillment state, only for an order whose active assignment names the install and only after the merchant configured that install as processor and an operator released the order; accounting:write-ref, the insert-once external GL reference on one financial subledger entry; customers:write-marketing-consent, revoking a customer's marketing opt-in by opaque customer hash, never an opt-in; widgets:launch, a UI-launch capability that grants no data access; attribution:manage-codes, suspend-only on the install's own codes; and exports:create, an ephemeral export job over a pre-defined dataset. orders:read-recipient and customers:read-marketing-contact are the elevated-PII reads, each consent-gated by purpose and audited. A scope at maturity concept is declared but gates no route or topic yet. No scope in this catalog can reach a compliance-floor surface; see forbidden-scopes.json.",
   "scopes": [
     {
       "id": "catalog:read",
@@ -30,9 +30,9 @@
     {
       "id": "orders:webhook",
       "x-tot-maturity": "alpha",
-      "grants": "Subscribe to order lifecycle events (order.created, order.paid, order.partially_fulfilled, order.fulfilled, order.cancelled, order.updated) and manual-invoice events (order.invoiced, invoice.settled) delivered as signed CloudEvents.",
+      "grants": "Subscribe to order lifecycle events (order.created, order.paid, order.partially_fulfilled, order.fulfilled, order.cancelled, order.updated), financial events (order.refunded, order.disputed) and manual-invoice events (order.invoiced, invoice.settled) delivered as signed CloudEvents.",
       "access": "read (event delivery)",
-      "dataMinimization": "Same minimized order shape as orders:read-minimal, delivered in the event payload. order.invoiced carries the order id, invoice number, settlement mode, currency, subtotal, total, line items and issue time (plus quote id, net-terms days and due date when present); invoice.settled carries the order id, invoice number, settlement mode, currency, total and settlement time. Invoice events carry no customer identity, no purchase-order number, no notes and no settlement reference.",
+      "dataMinimization": "Same minimized order shape as orders:read-minimal, delivered in the event payload. order.invoiced carries the order id, invoice number, settlement mode, currency, subtotal, total, line items and issue time (plus quote id, net-terms days and due date when present); invoice.settled carries the order id, invoice number, settlement mode, currency, total and settlement time. Invoice events carry no customer identity, no purchase-order number, no notes and no settlement reference. order.refunded and order.disputed carry the order id, refund or dispute id (and dispute status), currency, amount in minor units and occurrence time, with no customer identity.",
       "pii": "minimal — customer hash only by default (stable per (tenant, app-install-id); not comparable across apps on the same tenant)."
     },
     {
@@ -94,10 +94,10 @@
     {
       "id": "reports:read",
       "x-tot-maturity": "alpha",
-      "grants": "Read limited, pre-defined report snapshots/exports (GET /reports).",
+      "grants": "List the report catalog (GET /reports) and read one pre-defined report as JSON or CSV (GET /reports/{reportId}), each report also requiring its domain scope: excise-by-state and sales-tax-summary need accounting:read-ledger, compliance-audit-summary needs orders:read-holds, margin-and-refunds-by-sku needs purchasing:read, attribution-roi needs attribution:read; sales-velocity needs none. Also subscribe to settlement.recorded events (processor settlement batches in minor units, no customer identity).",
       "access": "read",
-      "dataMinimization": "Aggregate report snapshots only; no row-level PII beyond what the minimal order/customer scopes already permit.",
-      "pii": "none-to-minimal (aggregated)."
+      "dataMinimization": "Aggregates only, in integer minor units, scoped to the install's tenant and stage; no email, phone, name, address, birth date or customer hash in any report.",
+      "pii": "none (aggregated)."
     },
     {
       "id": "attribution:write",
@@ -131,6 +131,70 @@
       "access": "read (assigned orders only, consent-gated, audited)",
       "dataMinimization": "Ship-to name, company, address lines, city, region, postal code and country of one order per request. No email, no phone, no bill-to, no customer identity group, no list, search or bulk export. Every admitted read is recorded in an append-only audit before anything is decrypted, under a per-install hourly quota.",
       "pii": "elevated and named — decrypted ship-to address, pull-only over the server-to-server API, never in a webhook, delivery record, log or error body. Requires the separate owner consent record; the scope alone admits nothing."
+    },
+    {
+      "id": "accounting:read-ledger",
+      "x-tot-maturity": "alpha",
+      "grants": "Read the tenant's financial subledger: order, refund and dispute entries with sales-tax and excise lines by jurisdiction, processor settlement batches, and the ledger events behind them (GET /orders/{id}/financial-breakdown, GET /accounting/entries, GET /accounting/settlements).",
+      "access": "read",
+      "dataMinimization": "Ledger entry id, entry kind, order id, refund or dispute id when present, fee and jurisdiction codes, currency, amounts in integer minor units, occurrence and record times, the external GL reference and target system when recorded, and settlement batch totals. NO customer identity of any kind, not even the opaque customer hash; NO line descriptions, notes or checkout payload.",
+      "pii": "none"
+    },
+    {
+      "id": "accounting:write-ref",
+      "x-tot-maturity": "alpha",
+      "grants": "Record or idempotently replay the external general-ledger reference on one subledger entry (POST /accounting/entries/{entryId}/external-ref).",
+      "access": "write (external GL reference on one ledger entry only)",
+      "dataMinimization": "Request body is closed to externalAccountingRef (1..128 characters of letters, digits and ._:-) and targetSystem (qbo, xero, netsuite or other). Writes only that insert-once reference, one append-only audit row holding the reference's sha256 digest, and the install's idempotency record. Cannot alter an amount, a jurisdiction, an entry kind or any order, payment, tax or compliance record.",
+      "pii": "none — ledger entry id and external reference only."
+    },
+    {
+      "id": "attribution:manage-codes",
+      "x-tot-maturity": "alpha",
+      "grants": "Suspend a promotional code from new carts in the install's tenant and stage, for a closed set of compliance reasons.",
+      "access": "write (suspend-only)",
+      "dataMinimization": "Code, reason enum and suspension time only. Cannot create, modify or re-enable a code, alter a cart that already holds it, or alter an order, price, discount or commission already recorded. Only the store owner sees the note and evidence URL.",
+      "pii": "none"
+    },
+    {
+      "id": "attribution:read",
+      "x-tot-maturity": "alpha",
+      "grants": "Read the install's own attribution records and the order-time attribution context of the tenant's paid orders.",
+      "access": "read (the install's own attribution namespace; order attribution context in the install's tenant and stage)",
+      "dataMinimization": "Attribution id, order id, campaign, referral code, commission and timestamps; per order, the commissionable merchandise subtotal and excluded tax and fee totals in integer minor units, line SKUs, the first-party click identifiers and the first-order flag. Customer identity is the opaque customer hash only. NO record another install wrote.",
+      "pii": "minimal — opaque customer hash stable per (tenant, app-install-id); not comparable across apps on the same tenant."
+    },
+    {
+      "id": "customers:read-marketing-contact",
+      "x-tot-maturity": "alpha",
+      "grants": "Read the marketing contact (email and phone) of customers who opted in, only while the merchant owner's consent for this install, stage and the marketing-communications purpose is live. A channel's contact value is released only while that channel's opt-in is active.",
+      "access": "read (consent-gated, audited, pull-only)",
+      "dataMinimization": "Opaque customer id, email, phone and the opt-in state and time for marketing communications. NO name. NO address, NO order history, NO age or identity evidence, NO verification result, NO ID document data. Every admitted read is recorded in an append-only audit before anything is released.",
+      "pii": "elevated and named — raw contact fields, pull-only over the server-to-server API, never in a webhook, delivery record, export, log or error body. Requires the separate owner consent record for purpose marketing-communications; the scope alone admits nothing."
+    },
+    {
+      "id": "customers:write-marketing-consent",
+      "x-tot-maturity": "alpha",
+      "grants": "Record a customer's marketing opt-out or a suppression, keyed by opaque customer id.",
+      "access": "write (opt-out and suppression only)",
+      "dataMinimization": "Opaque customer id, channel, the opt-out or suppression state and its observed time. Never records an opt-in, never creates a customer, and never reaches identity, age verification, orders or checkout.",
+      "pii": "minimal — opaque customer id stable per (tenant, app-install-id); no contact field is written or returned."
+    },
+    {
+      "id": "exports:create",
+      "x-tot-maturity": "alpha",
+      "grants": "Start an ephemeral export job over one pre-defined dataset (see export-schemas/).",
+      "access": "write (export jobs over pre-defined datasets only)",
+      "dataMinimization": "A job names one dataset from export-schemas/ and an optional time window. Each row is closed to that dataset's schema: integer minor units, opaque per-install customer hash at most, never contact fields, address, age or identity evidence. No standing feed, no custom query and no column the dataset does not declare. The dataset's own read scope must also be held.",
+      "pii": "minimal at most — opaque customer hash only, and only in datasets whose schema declares it."
+    },
+    {
+      "id": "exports:read",
+      "x-tot-maturity": "alpha",
+      "grants": "Read the install's own export jobs, download a finished job's ephemeral file, and receive the install's export-job events.",
+      "access": "read (the install's own export jobs only)",
+      "dataMinimization": "Job id, dataset, state, row count, the time window and timestamps. Job metadata never carries a URL: GET /exports/{exportId}/download returns a 15-minute download link, and the file itself expires 24 hours after the job completes. The file holds only rows of the job's dataset schema. NO job another install started.",
+      "pii": "minimal at most — as exports:create."
     }
   ]
 }

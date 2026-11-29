@@ -3,17 +3,24 @@
 //
 //   node packages/connector-kit/scripts/vendor.mjs          copy the kit into every app
 //   node packages/connector-kit/scripts/vendor.mjs --check  exit 1 when a copy differs
+//   node packages/connector-kit/scripts/vendor.mjs --manifest            print version, per-file sha256 and a digest
+//   node packages/connector-kit/scripts/vendor.mjs --to <dir>            vendor into your own project
+//   node packages/connector-kit/scripts/vendor.mjs --to <dir> --adopt    also overwrite an old, manifest-less kit copy
+//   node packages/connector-kit/scripts/vendor.mjs --to <dir> --check    exit 1 when <dir> differs
+//   (npm run vendor / npm run vendor:check at the repo root wrap the first two)
 //
 // An app is any directory directly under apps/private/recipes or apps/private/examples
 // that has a package.json. Its copy lives at <app>/vendor/connector-kit/.
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const KIT_SRC = join(ROOT, 'packages/connector-kit/src');
 const APP_PARENTS = ['apps/private/recipes', 'apps/private/examples'];
 export const VENDOR_DIR = 'vendor/connector-kit';
+export const MANIFEST_NAME = '.connector-kit-manifest.json';
 
 export function vendorTargets(root = ROOT) {
   return APP_PARENTS.flatMap((parent) => {
@@ -28,38 +35,178 @@ export function vendorTargets(root = ROOT) {
 
 function listFiles(dir) {
   if (!existsSync(dir)) return [];
-  return readdirSync(dir, { recursive: true }).filter((p) => statSync(join(dir, p)).isFile()).sort();
+  return readdirSync(dir, { recursive: true }).filter((p) => lstatSync(join(dir, p)).isFile()).sort();
 }
 
 /** Human-readable differences between the kit source and one vendored copy; empty when identical. */
 export function diffCopy(copyDir, srcDir = KIT_SRC) {
   const want = listFiles(srcDir);
-  const have = listFiles(copyDir);
+  const have = listFiles(copyDir).filter((f) => f !== MANIFEST_NAME);
   const problems = [];
   for (const f of want) {
     if (!have.includes(f)) problems.push(`missing ${f}`);
     else if (!readFileSync(join(srcDir, f)).equals(readFileSync(join(copyDir, f)))) problems.push(`differs ${f}`);
   }
   for (const f of have) if (!want.includes(f)) problems.push(`extra ${f}`);
+  problems.push(...manifestProblems(copyDir, srcDir, want));
   return problems;
+}
+
+/** A manifest, when present, must be a regular, parseable file whose hashes are the current kit's. */
+function manifestProblems(copyDir, srcDir, want) {
+  const path = join(copyDir, MANIFEST_NAME);
+  let stat;
+  try {
+    stat = lstatSync(path);
+  } catch {
+    return []; // a copy without a manifest is a legacy copy, not a drifted one
+  }
+  if (!stat.isFile()) return [`invalid ${MANIFEST_NAME}: not a regular file`];
+  let files;
+  try {
+    files = JSON.parse(readFileSync(path, 'utf8')).files;
+  } catch {
+    return [`invalid ${MANIFEST_NAME}: not valid JSON`];
+  }
+  if (files === null || typeof files !== 'object' || Array.isArray(files)) return [`invalid ${MANIFEST_NAME}: no files map`];
+  const expected = Object.fromEntries(want.map((f) => [f, sha256(readFileSync(join(srcDir, f)))]));
+  return JSON.stringify(Object.entries(files).sort()) === JSON.stringify(Object.entries(expected).sort())
+    ? []
+    : [`mismatch ${MANIFEST_NAME}: hashes differ from the kit`];
+}
+
+/**
+ * Manifest of the kit source: every file with its sha256 and size, plus one digest over all of them.
+ * Record it in a vendoring project to prove which kit version it holds (`--manifest` prints it).
+ */
+export function kitManifest(srcDir = KIT_SRC) {
+  const files = Object.fromEntries(
+    listFiles(srcDir).map((f) => {
+      const bytes = readFileSync(join(srcDir, f));
+      return [f, { sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length }];
+    }),
+  );
+  const digest = createHash('sha256').update(JSON.stringify(files)).digest('hex');
+  const { version } = JSON.parse(readFileSync(join(srcDir, '..', 'package.json'), 'utf8'));
+  return { kit: 'storefront-connector-kit', version, digest, files };
+}
+
+/** `path` with symlinks resolved through its nearest existing ancestor (the path itself may not exist yet). */
+function canonical(path) {
+  const abs = resolve(path);
+  const tail = [];
+  let head = abs;
+  while (!existsSync(head)) {
+    tail.unshift(basename(head));
+    head = dirname(head);
+  }
+  return join(realpathSync(head), ...tail);
+}
+
+/**
+ * Refuse a destination vendoring could damage. Vendoring never deletes anything: it writes the kit's
+ * own files over the destination. So the destination must not be the kit source, an ancestor or
+ * descendant of it (compared after resolving symlinks), nor hold ANY file or directory whose name is
+ * not one of the kit's files, since a same-named neighbour (say `app.js`) is not provably ours.
+ * An empty, missing or existing kit-only copy (older versions of the same files) is accepted.
+ */
+export function assertVendorTarget(target, srcDir = KIT_SRC, { adopt = false } = {}) {
+  const src = canonical(srcDir);
+  const dest = canonical(target);
+  if (dest === src || src.startsWith(dest + sep) || dest.startsWith(src + sep)) {
+    throw new Error(`refusing to vendor into ${target}: it is, contains or is inside the kit source`);
+  }
+  if (!existsSync(dest)) return;
+  if (!statSync(dest).isDirectory()) throw new Error(`refusing to vendor into ${target}: not a directory`);
+  const known = new Set(listFiles(srcDir));
+  const all = readdirSync(dest, { withFileTypes: true });
+  const manifestEntry = all.find((e) => e.name === MANIFEST_NAME);
+  if (manifestEntry && !manifestEntry.isFile()) {
+    throw new Error(`refusing to vendor into ${target}: ${MANIFEST_NAME} is not a regular file`);
+  }
+  const entries = all.filter((e) => e.name !== MANIFEST_NAME);
+  const strangers = entries.filter((e) => !(e.isFile() && known.has(e.name)));
+  if (strangers.length > 0) {
+    throw new Error(`refusing to replace ${target}: it holds ${strangers.map((e) => e.name).slice(0, 3).join(', ')}, which is not part of connector-kit; pass an empty or kit-only directory`);
+  }
+  // A kit-named file is ours only when its bytes are the current kit file or an unmodified file of a
+  // prior vendoring (recorded in the manifest we wrote then). Anything else may be a consumer's own
+  // file that shares a name (say index.js): refuse unless the caller adopts the directory explicitly.
+  const prior = readManifest(dest);
+  const unowned = entries.filter((e) => {
+    const have = sha256(readFileSync(join(dest, e.name)));
+    return have !== sha256(readFileSync(join(srcDir, e.name))) && prior[e.name] !== have;
+  });
+  if (unowned.length > 0 && !adopt) {
+    throw new Error(`refusing to overwrite ${target}: ${unowned.map((e) => e.name).slice(0, 3).join(', ')} is not provably a connector-kit file (no matching manifest entry); move it away, or pass --adopt if this directory is an old kit copy`);
+  }
+}
+
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+
+function readManifest(dir) {
+  try {
+    return JSON.parse(readFileSync(join(dir, MANIFEST_NAME), 'utf8')).files ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Write the kit into a directory that is empty, missing or a provable kit copy, then record each
+ * file's sha256 in the manifest so a later upgrade can prove ownership. Deletes nothing.
+ */
+export function vendorTo(dir, srcDir = KIT_SRC, options = {}) {
+  const target = canonical(dir);
+  assertVendorTarget(target, srcDir, options);
+  mkdirSync(target, { recursive: true });
+  cpSync(srcDir, target, { recursive: true, force: true });
+  const files = Object.fromEntries(listFiles(srcDir).map((f) => [f, sha256(readFileSync(join(srcDir, f)))]));
+  // write beside, then rename over: rename replaces the directory entry itself and never follows a link
+  const staging = join(target, `${MANIFEST_NAME}.tmp-${process.pid}`);
+  writeFileSync(staging, `${JSON.stringify({ kit: 'storefront-connector-kit', files }, null, 2)}\n`, { flag: 'wx' });
+  renameSync(staging, join(target, MANIFEST_NAME));
+  return target;
 }
 
 export function checkAll(root = ROOT) {
   return vendorTargets(root).flatMap((copy) => diffCopy(copy).map((p) => `${relative(root, copy)}: ${p}`));
 }
 
-export function syncAll(root = ROOT) {
+/** Same provenance rules as --to: a locally edited copy is refused unless the caller passes adopt. */
+export function syncAll(root = ROOT, options = {}) {
   const targets = vendorTargets(root);
-  for (const copy of targets) {
-    rmSync(copy, { recursive: true, force: true });
-    mkdirSync(copy, { recursive: true });
-    cpSync(KIT_SRC, copy, { recursive: true });
-  }
+  for (const copy of targets) assertVendorTarget(canonical(copy), KIT_SRC, options);
+  for (const copy of targets) vendorTo(copy, KIT_SRC, options);
   return targets;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  if (process.argv.includes('--check')) {
+  const args = process.argv.slice(2);
+  const toIndex = args.indexOf('--to');
+  const to = toIndex >= 0 ? args[toIndex + 1] : undefined;
+  if (toIndex >= 0 && !to) {
+    console.error('--to needs a directory');
+    process.exit(2);
+  }
+  if (args.includes('--manifest')) {
+    console.log(JSON.stringify(kitManifest(), null, 2));
+  } else if (to && args.includes('--check')) {
+    const problems = diffCopy(resolve(to));
+    if (problems.length > 0) {
+      console.error(`${to} differs from packages/connector-kit/src:\n${problems.map((p) => `  ${p}`).join('\n')}`);
+      console.error(`run: node packages/connector-kit/scripts/vendor.mjs --to ${to}`);
+      process.exit(1);
+    }
+    console.log(`${to} matches connector-kit ${kitManifest().version}`);
+  } else if (to) {
+    try {
+      console.log(`vendored connector-kit ${kitManifest().version} into ${vendorTo(to, KIT_SRC, { adopt: args.includes('--adopt') })}`);
+    } catch (err) {
+      console.error(err.message);
+      process.exit(2);
+    }
+  } else if (args.includes('--check')) {
     const problems = checkAll();
     if (problems.length > 0) {
       console.error(`vendored connector-kit differs from packages/connector-kit/src:\n${problems.map((p) => `  ${p}`).join('\n')}`);
@@ -68,6 +215,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
     console.log(`vendored connector-kit is in sync (${vendorTargets().length} apps)`);
   } else {
-    for (const t of syncAll()) console.log(`vendored ${relative(ROOT, t)}`);
+    try {
+      for (const t of syncAll(ROOT, { adopt: args.includes('--adopt') })) console.log(`vendored ${relative(ROOT, t)}`);
+    } catch (err) {
+      console.error(err.message);
+      process.exit(2);
+    }
   }
 }

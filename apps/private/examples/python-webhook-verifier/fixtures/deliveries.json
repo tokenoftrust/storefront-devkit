@@ -1,0 +1,81 @@
+{
+  "_note": "TEST KEYS ONLY. Regenerate with scripts/make-fixtures.mjs.",
+  "endpoint": "https://connector.example.com/webhooks/tot",
+  "created": 1800000000,
+  "body": "{\"specversion\":\"1.0\",\"id\":\"evt_fixture_0001\",\"source\":\"/tenants/acme\",\"type\":\"com.tokenoftrust.storefront.order.created\",\"time\":\"2027-01-15T08:00:00Z\",\"datacontenttype\":\"application/json\",\"tenantid\":\"acme\",\"appinstallid\":\"inst_fixture\",\"dataschemaversion\":\"1\",\"data\":{\"orderId\":\"ord_1\"}}",
+  "webhookSigningKeys": {
+    "rsa-key-1": {
+      "alg": "RS256",
+      "kty": "RSA",
+      "n": "kqgq4qAcVwoefZiavJ_A8SYuCygZX4vYHx6QGemdYBds_YjkpBmt_427wQwov3pZ5ICka1rpZLRCdepssMnZNU60zsg-COZrZAaBkqOthxPGnJRpbEwi92ztKYUs6ufJ5XmyIHR9rPI8yoj-pxu9oeHlBsR2geLlIxlBS3vj0tQTeEcS2i-ahzz_SLZngnudKVSiatqTkXYmpWECnr7-i-6HLnfnU_KQKNm4ij5BZcfxengNxDGz6TQR2nvrahAvlbD0LKuoZTx-qe_Y18bwhpsCTeq84tXQYPs0NrT70T6ipbwEUGErbBP2aALsQyV70uMAyqQ1UWA91SBQ23rQ3w",
+      "e": "AQAB",
+      "kid": "rsa-key-1"
+    },
+    "ed-key-1": {
+      "alg": "Ed25519",
+      "crv": "Ed25519",
+      "x": "koApJtIqhz7KXqt2M37d6MX3n4RBI0KEyCWjmnDg6rE",
+      "kty": "OKP",
+      "kid": "ed-key-1"
+    }
+  },
+  "deliveries": {
+    "rsa": {
+      "headers": {
+        "content-type": "application/json",
+        "content-digest": "sha-256=:tkvq752mZPp/kAUfQJpqNvDcLDPPlCBLx7x4dh7f2A4=:",
+        "signature-input": "sig1=(\"@method\" \"@target-uri\" \"content-digest\");created=1800000000;keyid=\"rsa-key-1\";alg=\"rsa-v1_5-sha256\"",
+        "signature": "sig1=:hQ4vn8xK0Ej/FOpKGmNoxFTVBiLIWBvpPMon3RbdvO8n7L7WvNQQl+CRf9Chqqq+WDERFL+uVhW8zJ5tPZeToNtqLQPXQ0nEekEFY5nExO0g//ccrrryQ7FOiIkWaBgAV6XsMSeUb5v88eTCYv77VMu4A0TEUYIUXjsgBpbq/Prgs+hp8HueWAoBhX9YF1tyvYoLc6SXMnOMROB1L0vWcTBDjN5s2mJRQJPxLLsCggWh916kBl0avXHy77Zb20cftty0S2U4ugApXd3dH6xVAPAvaUixpJm3r0RiQG3IWbXPO10nyyiBiCLTdZIORB6vKw3nrxTa/dQYtRL4BU2Wow==:"
+      }
+    },
+    "ed25519": {
+      "headers": {
+        "content-type": "application/json",
+        "content-digest": "sha-256=:tkvq752mZPp/kAUfQJpqNvDcLDPPlCBLx7x4dh7f2A4=:",
+        "signature-input": "sig1=(\"@method\" \"@target-uri\" \"content-digest\");created=1800000000;keyid=\"ed-key-1\";alg=\"ed25519\"",
+        "signature": "sig1=:0diethVcla1TdwcGJp/j+dQtgPX2io4C6urBGL7fNCz9bGgYbK9JFcBaVyn8rFUvMJMPTV6U2jnQ5u/NtJZiCw==:"
+      }
+    }
+  },
+  "clientKeys": {
+    "rsa": {
+      "private": {
+        "alg": "RS256",
+        "kty": "RSA",
+        "n": "kqgq4qAcVwoefZiavJ_A8SYuCygZX4vYHx6QGemdYBds_YjkpBmt_427wQwov3pZ5ICka1rpZLRCdepssMnZNU60zsg-COZrZAaBkqOthxPGnJRpbEwi92ztKYUs6ufJ5XmyIHR9rPI8yoj-pxu9oeHlBsR2geLlIxlBS3vj0tQTeEcS2i-ahzz_SLZngnudKVSiatqTkXYmpWECnr7-i-6HLnfnU_KQKNm4ij5BZcfxengNxDGz6TQR2nvrahAvlbD0LKuoZTx-qe_Y18bwhpsCTeq84tXQYPs0NrT70T6ipbwEUGErbBP2aALsQyV70uMAyqQ1UWA91SBQ23rQ3w",
+        "e": "AQAB",
+        "d": "ARO9x479e6DWEH4VGjA3g-M6kK0UDUuYTsI0ChID1zd_fsKJS1s_l-eRQB24FDqbJmkmIVO4RcZn0TiONnjaYOCEcMWvuZ5Xnj3IqIG4kza7TV3EWHNGs80tAL0QU2QDFkMKjTUjJyiwTEctTPTl3lErvselRyxExTk47YuqD1up4E2m8RlJE37TlAOddJfD60JwXkl8Fkd50lpcwa1fIF6HZcoQH3XxCMizebTuCEwesPv6FU6bO_wP8Z-CPC6wpvjy4AZnwTwI9S_7CmLepaOPaiw820DPUlQuUhzbEGFvlLZEzwH9JfnG9avenBPqwQhkGTjSeBWr0ZWToWrHAQ",
+        "p": "wsojjNHZjNn8JIM80X_YKPW7jf75_SfQ9qrdBwjouEAWJNZjBhQF7Wo1S2mBgfMnuYh_zbFMhRfPkmVcxnLTxCC30TfjnlLtp4qCuEVo9K-pE1nMumo1NE7fEjI1tgwWHHVdNr0xKqIbVrlvY2aIBEb6Kb3_wzf_UJTTkKhz0z8",
+        "q": "wL39oaTvfU5HusR8WZ9rKNeS5TthGQUt_35RZe95qKZxrsMYHiJ18iMgY1ZqoE1Qn5oJDnXO6VzCJIAMyDuH2p32BsgiN6Xr0BcgazDobQgewhCq75hclLpw4mSrUpYW0Oy6LsHr1613xY9Joms6GW9KGY9YBdPO5SMxKETkumE",
+        "dp": "r-d5SR7sthzYbWSylII-A2c981IyESJWu5q7NTIfbtw44xVToVaNr8O80xg5ItAhrJOOzoLxFjPVeF_e8zsY78GYHfC5te0vvp__wka0LFtBdT8f-awV1eHv4m_DP14UzahTAC7D6rsvsxaMd5hM9ofeO7nf8TxtbSipEbZ9umM",
+        "dq": "AvPmKs_IC3djiezwqr7SeXG0AmcCecumhL9-p70fdAH4w-ChQfTtMaRwHpV4VLRag9dsRBhx7wlIwB5mE7s1vZel6TyvqYKVNj7kdD_vj5wMPJTcyYbgBDdG-3DnXwCFoPW_dG_sGQXDS_eB_Ub_QNx_mhykEJLKHKCJZECJ8IE",
+        "qi": "kqzU1bTXZ-RPX1sN2b5Jr1zFysvJkKn94AnXM48YiGoiwJpnuqhp6xpth7Bis6nSsZr8tbXTtsUMbRTzicvBvog2G2nIByZrcmcYa4ZIOqnAKTyNqSSXVcinEci6ebrfXn66IIwNZXl_G0I3Hz2sKRdYROT8eJ6KJv7COlgKS3k",
+        "kid": "rsa-client"
+      },
+      "public": {
+        "alg": "RS256",
+        "kty": "RSA",
+        "n": "kqgq4qAcVwoefZiavJ_A8SYuCygZX4vYHx6QGemdYBds_YjkpBmt_427wQwov3pZ5ICka1rpZLRCdepssMnZNU60zsg-COZrZAaBkqOthxPGnJRpbEwi92ztKYUs6ufJ5XmyIHR9rPI8yoj-pxu9oeHlBsR2geLlIxlBS3vj0tQTeEcS2i-ahzz_SLZngnudKVSiatqTkXYmpWECnr7-i-6HLnfnU_KQKNm4ij5BZcfxengNxDGz6TQR2nvrahAvlbD0LKuoZTx-qe_Y18bwhpsCTeq84tXQYPs0NrT70T6ipbwEUGErbBP2aALsQyV70uMAyqQ1UWA91SBQ23rQ3w",
+        "e": "AQAB",
+        "kid": "rsa-client"
+      }
+    },
+    "ec": {
+      "private": {
+        "kty": "EC",
+        "x": "3K_MDO5uMOkBc0dgA4zrD4rduPM3r3-c4OmjuUFtgPU",
+        "y": "OfnOa86VGxEk5Bom5uJ8hCnjpag0xvWVPKrlsO1CwDo",
+        "crv": "P-256",
+        "d": "oeSEVnN-vtChIxVwy5ZSHSq1BJSAerBBTFkphT_OOBE",
+        "kid": "ec-client"
+      },
+      "public": {
+        "kty": "EC",
+        "x": "3K_MDO5uMOkBc0dgA4zrD4rduPM3r3-c4OmjuUFtgPU",
+        "y": "OfnOa86VGxEk5Bom5uJ8hCnjpag0xvWVPKrlsO1CwDo",
+        "crv": "P-256",
+        "kid": "ec-client"
+      }
+    }
+  }
+}

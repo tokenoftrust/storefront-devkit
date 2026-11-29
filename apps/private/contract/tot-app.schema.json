@@ -81,7 +81,15 @@
           "attribution:write",
           "widgets:launch",
           "fulfillment:process",
-          "orders:read-recipient"
+          "orders:read-recipient",
+          "accounting:read-ledger",
+          "accounting:write-ref",
+          "attribution:manage-codes",
+          "attribution:read",
+          "customers:read-marketing-contact",
+          "customers:write-marketing-consent",
+          "exports:create",
+          "exports:read"
         ]
       }
     },
@@ -118,10 +126,16 @@
               "order.partially_fulfilled",
               "order.cancelled",
               "order.updated",
+              "order.refunded",
+              "order.disputed",
               "order.invoiced",
               "invoice.settled",
+              "settlement.recorded",
               "customer.marketing_consent.updated",
               "attribution.finalized",
+              "checkout.abandoned",
+              "export.completed",
+              "export.failed",
               "fulfillment.assignment.created",
               "fulfillment.assignment.updated",
               "fulfillment.label.voided",

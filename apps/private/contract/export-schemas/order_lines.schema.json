@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://storefront.tokenoftrust.com/private-apps/contract/export-schemas/order_lines.schema.json",
+  "title": "order_lines export row",
+  "description": "One order line per row, keyed by (orderId, lineNo). Money in integer minor units. Carries no customer identity.",
+  "x-tot-maturity": "alpha",
+  "x-tot-dataset": "order_lines",
+  "x-tot-requiredScope": "orders:read-minimal",
+  "x-tot-primaryKey": ["orderId", "lineNo"],
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["orderId", "lineNo", "sku", "quantity", "currency", "unitPriceMinor", "discountMinor", "lineTotalMinor", "updatedAt"],
+  "properties": {
+    "orderId": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "lineNo": { "type": "integer", "minimum": 1 },
+    "sku": { "type": "string", "minLength": 1 },
+    "handle": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,119}$" },
+    "quantity": { "type": "integer", "minimum": 1 },
+    "currency": { "type": "string", "pattern": "^[A-Z]{3}$" },
+    "unitPriceMinor": { "type": "integer", "minimum": 0 },
+    "discountMinor": { "type": "integer", "minimum": 0 },
+    "lineTotalMinor": { "type": "integer", "minimum": 0 },
+    "updatedAt": { "type": "string", "format": "date-time" }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://storefront.tokenoftrust.com/private-apps/contract/export-schemas/attributions.schema.json",
+  "title": "attributions export row",
+  "description": "One finalized order attribution per row. The commissionable subtotal excludes excise, sales tax, shipping and compliance fees. Customer identity is the opaque customer hash stable per (tenant, app-install-id) only.",
+  "x-tot-maturity": "alpha",
+  "x-tot-dataset": "attributions",
+  "x-tot-requiredScope": "attribution:read",
+  "x-tot-primaryKey": ["attributionId"],
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["attributionId", "orderId", "currency", "commissionableSubtotalMinor", "isFirstOrderForInstall", "finalizedAt"],
+  "properties": {
+    "attributionId": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "orderId": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "campaign": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "referralCode": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "couponCode": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "customerHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "currency": { "type": "string", "pattern": "^[A-Z]{3}$" },
+    "commissionableSubtotalMinor": { "type": "integer", "minimum": 0 },
+    "isFirstOrderForInstall": { "type": "boolean" },
+    "finalizedAt": { "type": "string", "format": "date-time" }
+  }
+}

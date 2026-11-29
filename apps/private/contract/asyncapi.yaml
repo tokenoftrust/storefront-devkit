@@ -2,7 +2,7 @@ asyncapi: 2.6.0
 id: 'urn:com:tokenoftrust:storefront:private-apps:webhooks'
 info:
   title: Storefront Private Apps Webhook Spine
-  version: "1.7.0"
+  version: "1.8.0"
   description: >
     Outbound webhook events delivered to installed Storefront Private Apps. Every event
     is a CloudEvents 1.0 JSON envelope delivered over HTTPS POST and signed with HTTP
@@ -63,8 +63,13 @@ channels:
         $ref: '#/components/messages/AppUninstalled'
 
   catalog.product.updated:
-    x-tot-maturity: concept
-    description: Emitted when a published catalog product changes. Requires scope catalog:read.
+    x-tot-maturity: alpha
+    description: >
+      Requires scope catalog:read. Stage-walled both ways. On the `preview` stage it is emitted
+      once per product a catalog save submits as a content candidate, and reaches only `test`
+      installs. On the `publication` stage it is emitted once per product whose file changed in
+      a release that went live, whichever CDN serves the store, and reaches only `production`
+      installs. Payload is the product handle alone.
     subscribe:
       operationId: onCatalogProductUpdated
       message:
@@ -183,26 +188,100 @@ channels:
       message:
         $ref: '#/components/messages/OrderUpdated'
 
+  order.refunded:
+    x-tot-maturity: alpha
+    description: >
+      Emitted once when a forwarded refund appends a contra entry to the financial sub-ledger.
+      Requires scope orders:webhook. Closed payload: order id, refund id, currency, amount in
+      minor units and the occurrence time. Stage-walled: a `preview` event reaches only `test`
+      installs and a `publication` event only `production` installs. Carries no customer identity.
+    subscribe:
+      operationId: onOrderRefunded
+      message:
+        $ref: '#/components/messages/OrderRefunded'
+
+  order.disputed:
+    x-tot-maturity: alpha
+    description: >
+      Emitted when a forwarded dispute is opened or won and appends its sub-ledger entry.
+      Requires scope orders:webhook. Closed payload: order id, dispute id, status (`opened` or
+      `won`), currency, amount in minor units and the occurrence time. Stage-walled: a `preview`
+      event reaches only `test` installs and a `publication` event only `production` installs.
+      Carries no customer identity.
+    subscribe:
+      operationId: onOrderDisputed
+      message:
+        $ref: '#/components/messages/OrderDisputed'
+
   customer.marketing_consent.updated:
-    x-tot-maturity: concept
-    description: Emitted when a customer's marketing consent changes. Requires scope customers:read-minimal. Opaque customer id only.
+    x-tot-maturity: alpha
+    description: >
+      Emitted when a customer's marketing consent changes on a channel. Requires scope
+      customers:read-minimal. One event per eligible install, each carrying that install's own
+      customer hash, so no hash is shared across installs. `marketingConsent` is true while any
+      channel holds an active opt-in. Stage-walled: a `preview` event reaches only `test`
+      installs and a `publication` event only `production` installs. Carries no contact value.
     subscribe:
       operationId: onCustomerMarketingConsentUpdated
       message:
         $ref: '#/components/messages/CustomerMarketingConsentUpdated'
 
   attribution.finalized:
-    x-tot-maturity: concept
-    description: Emitted when an attribution/commission record is finalized. Requires scope attribution:write.
+    x-tot-maturity: alpha
+    description: >
+      Emitted once per order when the order-forward receiver writes its attribution record, and
+      once per new app-written record (`POST /attribution`) to the writing install alone.
+      Requires scope attribution:write. Closed payload: attribution id, order id and, when the
+      record carried one, the campaign. Stage-walled: a `preview` event reaches only
+      `test` installs and a `publication` event only `production` installs. Carries no customer
+      identity.
     subscribe:
       operationId: onAttributionFinalized
       message:
         $ref: '#/components/messages/AttributionFinalized'
 
+  checkout.abandoned:
+    x-tot-maturity: alpha
+    description: >
+      Emitted once when a started checkout expires without an order. Requires scope
+      orders:webhook. Closed payload: checkout id, currency, subtotal in minor units, line count
+      and the abandonment time. Stage-walled: a `preview` event reaches only `test` installs and a
+      `publication` event only `production` installs. Carries no customer identity; a recovery
+      recipient is pulled through the owner-consented marketing-contact read.
+    subscribe:
+      operationId: onCheckoutAbandoned
+      message:
+        $ref: '#/components/messages/CheckoutAbandoned'
+
+  export.completed:
+    x-tot-maturity: alpha
+    description: >
+      Emitted once when an export job this install created finishes. Requires scope exports:read.
+      Delivered only to the install that created the job. Closed payload: export id, dataset,
+      format, schema version, row count, byte size, SHA-256 digest, incremental watermark, part
+      count, expiry and completion time. Never carries a download URL: the app pulls a short-lived
+      URL with an authenticated GET /exports/{exportId}/download. Carries no customer identity.
+    subscribe:
+      operationId: onExportCompleted
+      message:
+        $ref: '#/components/messages/ExportCompleted'
+
+  export.failed:
+    x-tot-maturity: alpha
+    description: >
+      Emitted once when an export job this install created fails. Requires scope exports:read.
+      Delivered only to the install that created the job. Closed payload: export id, dataset,
+      error code and failure time. Carries no customer identity.
+    subscribe:
+      operationId: onExportFailed
+      message:
+        $ref: '#/components/messages/ExportFailed'
+
   fulfillment.assignment.created:
     x-tot-maturity: alpha
     description: >
-      Emitted when an operator release assigns an order exclusively to this install as the
+      Emitted when an operator release or automatic processor release (when `autoRelease` is
+      enabled on the processor config) assigns a ready order exclusively to this install as the
       merchant-configured fulfillment processor for the order's stage. Requires scope
       fulfillment:process. Delivered only to the assigned install. Carries no customer
       identity; the processor pulls the ship-to recipient with GET
@@ -262,6 +341,19 @@ channels:
       operationId: onInvoiceSettled
       message:
         $ref: '#/components/messages/InvoiceSettled'
+
+  settlement.recorded:
+    x-tot-maturity: alpha
+    description: >
+      Emitted once when a forwarded processor settlement batch is recorded. Requires scope
+      reports:read. Closed payload: settlement id, currency, gross, fee and net in minor units
+      (gross - fee = net), entry count and settlement time. Stage-walled: a `preview` event
+      reaches only `test` installs and a `publication` event only `production` installs.
+      Carries no customer identity.
+    subscribe:
+      operationId: onSettlementRecorded
+      message:
+        $ref: '#/components/messages/SettlementRecorded'
 
   fulfillment.label.voided:
     x-tot-maturity: alpha
@@ -371,10 +463,16 @@ components:
             - com.tokenoftrust.storefront.order.partially_fulfilled
             - com.tokenoftrust.storefront.order.cancelled
             - com.tokenoftrust.storefront.order.updated
+            - com.tokenoftrust.storefront.order.refunded
+            - com.tokenoftrust.storefront.order.disputed
             - com.tokenoftrust.storefront.order.invoiced
             - com.tokenoftrust.storefront.invoice.settled
+            - com.tokenoftrust.storefront.settlement.recorded
             - com.tokenoftrust.storefront.customer.marketing_consent.updated
             - com.tokenoftrust.storefront.attribution.finalized
+            - com.tokenoftrust.storefront.checkout.abandoned
+            - com.tokenoftrust.storefront.export.completed
+            - com.tokenoftrust.storefront.export.failed
             - com.tokenoftrust.storefront.fulfillment.assignment.created
             - com.tokenoftrust.storefront.fulfillment.assignment.updated
             - com.tokenoftrust.storefront.fulfillment.label.voided
@@ -482,13 +580,63 @@ components:
         total: { type: number, description: Major units. }
         settledAt: { type: string, format: date-time }
 
+    OrderRefundedData:
+      type: object
+      additionalProperties: false
+      description: >
+        Closed five-key payload of order.refunded, scoped to one commerce stage: a `preview`
+        event reaches only `test` installs and a `publication` event only `production` installs.
+        Emitted when a forwarded refund appends a contra entry to the financial sub-ledger.
+        Carries no customer identity.
+      required: [orderId, refundId, currency, amountMinor, occurredAt]
+      properties:
+        orderId: { type: string }
+        refundId: { type: string }
+        currency: { type: string, pattern: '^[A-Z]{3}$' }
+        amountMinor: { type: integer, minimum: 0, description: Minor units. }
+        occurredAt: { type: string, format: date-time }
+
+    OrderDisputedData:
+      type: object
+      additionalProperties: false
+      description: >
+        Closed six-key payload of order.disputed, scoped to one commerce stage: a `preview`
+        event reaches only `test` installs and a `publication` event only `production` installs.
+        Emitted when a forwarded dispute appends an entry to the financial sub-ledger (`opened`
+        is a contra entry, `won` reverses it). Carries no customer identity.
+      required: [orderId, disputeId, status, currency, amountMinor, occurredAt]
+      properties:
+        orderId: { type: string }
+        disputeId: { type: string }
+        status: { type: string, enum: [opened, won] }
+        currency: { type: string, pattern: '^[A-Z]{3}$' }
+        amountMinor: { type: integer, minimum: 0, description: Minor units. }
+        occurredAt: { type: string, format: date-time }
+
+    SettlementRecordedData:
+      type: object
+      additionalProperties: false
+      description: >
+        Closed seven-key payload of settlement.recorded, scoped to one commerce stage: a
+        `preview` event reaches only `test` installs and a `publication` event only `production`
+        installs. Emitted when a forwarded processor settlement batch is recorded.
+        grossMinor - feeMinor = netMinor. Carries no customer identity.
+      required: [settlementId, currency, grossMinor, feeMinor, netMinor, entryCount, settledAt]
+      properties:
+        settlementId: { type: string }
+        currency: { type: string, pattern: '^[A-Z]{3}$' }
+        grossMinor: { type: integer, description: Minor units. }
+        feeMinor: { type: integer, minimum: 0, description: Minor units. }
+        netMinor: { type: integer, description: "Minor units; grossMinor - feeMinor = netMinor." }
+        entryCount: { type: integer, minimum: 0 }
+        settledAt: { type: string, format: date-time }
+
     CatalogProductUpdateData:
       type: object
       additionalProperties: false
       required: [handle]
       properties:
-        handle: { type: string }
-        id: { type: string }
+        handle: { type: string, pattern: '^[a-z0-9][a-z0-9-]{0,119}$' }
 
     InventoryChangedData:
       type: object
@@ -591,17 +739,85 @@ components:
     AttributionFinalizedData:
       type: object
       additionalProperties: false
+      description: >
+        Closed payload of attribution.finalized, scoped to one commerce stage: the attribution id
+        and order id, plus the campaign when the record carried one. Emitted once per order when
+        the order-forward receiver writes its attribution record, and once per new app-written
+        record to the writing install alone. Carries no customer identity and no commission amount.
       required: [attributionId, orderId]
       properties:
-        attributionId: { type: string }
-        orderId: { type: string }
-        campaign: { type: string }
-        commission:
-          type: object
-          additionalProperties: false
-          properties:
-            amount: { type: number }
-            currency: { type: string }
+        attributionId: { type: string, minLength: 1, maxLength: 256 }
+        orderId: { type: string, minLength: 1, maxLength: 256 }
+        campaign: { type: string, minLength: 1, maxLength: 256 }
+
+    CheckoutAbandonedData:
+      type: object
+      additionalProperties: false
+      description: >
+        Closed five-key payload of checkout.abandoned, scoped to one commerce stage. Carries no
+        customer identity.
+      required: [checkoutId, currency, subtotalMinor, lineCount, abandonedAt]
+      properties:
+        checkoutId: { type: string, minLength: 1, maxLength: 256 }
+        currency: { type: string, pattern: '^[A-Z]{3}$' }
+        subtotalMinor: { type: integer, minimum: 0, description: Minor units. }
+        lineCount: { type: integer, minimum: 1 }
+        abandonedAt: { type: string, format: date-time }
+
+    ExportCompletedData:
+      type: object
+      additionalProperties: false
+      description: >
+        Closed payload of export.completed. Never carries a download URL. Carries no customer
+        identity.
+      required: [exportId, dataset, format, schemaVersion, rowCount, byteSize, sha256Digest, partCount, expiresAt, completedAt]
+      properties:
+        exportId: { type: string, minLength: 1, maxLength: 256 }
+        dataset:
+          type: string
+          enum:
+            - orders_financial
+            - order_lines
+            - refunds
+            - settlements
+            - catalog_products
+            - inventory_movements
+            - stocktakes
+            - purchase_orders
+            - attributions
+            - compliance_audit_events
+        format: { type: string, enum: [ndjson, csv] }
+        schemaVersion: { type: string, enum: ['1'] }
+        rowCount: { type: integer, minimum: 0 }
+        byteSize: { type: integer, minimum: 0 }
+        sha256Digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+        watermarkMaxUpdatedAt: { type: string, format: date-time, description: The greatest row updatedAt in the export; absent when the export holds no rows. }
+        partCount: { type: integer, minimum: 1 }
+        expiresAt: { type: string, format: date-time }
+        completedAt: { type: string, format: date-time }
+
+    ExportFailedData:
+      type: object
+      additionalProperties: false
+      description: Closed four-key payload of export.failed. Carries no customer identity.
+      required: [exportId, dataset, errorCode, failedAt]
+      properties:
+        exportId: { type: string, minLength: 1, maxLength: 256 }
+        dataset:
+          type: string
+          enum:
+            - orders_financial
+            - order_lines
+            - refunds
+            - settlements
+            - catalog_products
+            - inventory_movements
+            - stocktakes
+            - purchase_orders
+            - attributions
+            - compliance_audit_events
+        errorCode: { type: string, enum: [timeout, source_unavailable, row_limit_exceeded] }
+        failedAt: { type: string, format: date-time }
 
     FulfillmentAssignmentData:
       type: object
@@ -931,6 +1147,34 @@ components:
             properties:
               data: { $ref: '#/components/schemas/OrderData' }
 
+    OrderRefunded:
+      name: orderRefunded
+      messageId: orderRefunded
+      title: order.refunded
+      contentType: application/cloudevents+json
+      traits:
+        - $ref: '#/components/messageTraits/cloudEventEnvelope'
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            properties:
+              data: { $ref: '#/components/schemas/OrderRefundedData' }
+
+    OrderDisputed:
+      name: orderDisputed
+      messageId: orderDisputed
+      title: order.disputed
+      contentType: application/cloudevents+json
+      traits:
+        - $ref: '#/components/messageTraits/cloudEventEnvelope'
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            properties:
+              data: { $ref: '#/components/schemas/OrderDisputedData' }
+
     OrderInvoiced:
       name: orderInvoiced
       messageId: orderInvoiced
@@ -959,6 +1203,20 @@ components:
             properties:
               data: { $ref: '#/components/schemas/InvoiceSettledData' }
 
+    SettlementRecorded:
+      name: settlementRecorded
+      messageId: settlementRecorded
+      title: settlement.recorded
+      contentType: application/cloudevents+json
+      traits:
+        - $ref: '#/components/messageTraits/cloudEventEnvelope'
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            properties:
+              data: { $ref: '#/components/schemas/SettlementRecordedData' }
+
     CustomerMarketingConsentUpdated:
       name: customerMarketingConsentUpdated
       messageId: customerMarketingConsentUpdated
@@ -986,6 +1244,48 @@ components:
           - type: object
             properties:
               data: { $ref: '#/components/schemas/AttributionFinalizedData' }
+
+    CheckoutAbandoned:
+      name: checkoutAbandoned
+      messageId: checkoutAbandoned
+      title: checkout.abandoned
+      contentType: application/cloudevents+json
+      traits:
+        - $ref: '#/components/messageTraits/cloudEventEnvelope'
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            properties:
+              data: { $ref: '#/components/schemas/CheckoutAbandonedData' }
+
+    ExportCompleted:
+      name: exportCompleted
+      messageId: exportCompleted
+      title: export.completed
+      contentType: application/cloudevents+json
+      traits:
+        - $ref: '#/components/messageTraits/cloudEventEnvelope'
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            properties:
+              data: { $ref: '#/components/schemas/ExportCompletedData' }
+
+    ExportFailed:
+      name: exportFailed
+      messageId: exportFailed
+      title: export.failed
+      contentType: application/cloudevents+json
+      traits:
+        - $ref: '#/components/messageTraits/cloudEventEnvelope'
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            properties:
+              data: { $ref: '#/components/schemas/ExportFailedData' }
 
     OrderPartiallyFulfilled:
       name: orderPartiallyFulfilled

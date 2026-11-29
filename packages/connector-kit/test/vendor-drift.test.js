@@ -2,11 +2,13 @@
 // and no app may carry its own signature or token code.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkAll, diffCopy, vendorTargets } from '../scripts/vendor.mjs';
+import { MANIFEST_NAME, VENDOR_DIR, checkAll, diffCopy, kitManifest, syncAll, vendorTargets } from '../scripts/vendor.mjs';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const SRC = join(ROOT, 'packages/connector-kit/src');
@@ -33,6 +35,157 @@ test('a drifted copy is reported by file', () => {
   writeFileSync(join(copy, 'api.js'), `${readFileSync(join(SRC, 'api.js'), 'utf8')}\n// edited`);
   writeFileSync(join(copy, 'extra.js'), '');
   assert.deepEqual(diffCopy(copy).sort(), ['differs api.js', 'extra extra.js']);
+});
+
+test('kitManifest lists every source file with a sha256 and a stable digest', () => {
+  const manifest = kitManifest();
+  assert.deepEqual(Object.keys(manifest.files), readdirSync(SRC).sort());
+  assert.match(manifest.digest, /^[0-9a-f]{64}$/);
+  assert.equal(manifest.version, JSON.parse(readFileSync(join(SRC, '..', 'package.json'), 'utf8')).version);
+  assert.deepEqual(kitManifest(), manifest);
+  assert.equal(manifest.files['index.d.ts'].sha256, createHash('sha256').update(readFileSync(join(SRC, 'index.d.ts'))).digest('hex'));
+});
+
+test('--to vendors into any directory and --to --check reports drift, without touching the repo', () => {
+  const script = join(ROOT, 'packages/connector-kit/scripts/vendor.mjs');
+  const dir = join(mkdtempSync(join(tmpdir(), 'kit-to-')), 'vendor', 'connector-kit');
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  assert.equal(run('--to', dir).status, 0);
+  assert.deepEqual(diffCopy(dir), []);
+  assert.equal(run('--to', dir, '--check').status, 0);
+  writeFileSync(join(dir, 'api.js'), 'tampered');
+  const drift = run('--to', dir, '--check');
+  assert.equal(drift.status, 1);
+  assert.match(drift.stderr, /differs api\.js/);
+  assert.equal(run('--to').status, 2);
+  assert.equal(JSON.parse(run('--manifest').stdout).digest, kitManifest().digest);
+});
+
+test('--to refuses a destination that holds other files, or the kit source and its ancestors, and keeps them', () => {
+  const script = join(ROOT, 'packages/connector-kit/scripts/vendor.mjs');
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  const project = mkdtempSync(join(tmpdir(), 'kit-guard-'));
+  writeFileSync(join(project, 'keep-me.txt'), 'precious');
+  mkdirSync(join(project, 'src'));
+  writeFileSync(join(project, 'src', 'app.py'), 'print(1)');
+  for (const unsafe of [project, join(project, 'src')]) {
+    const res = run('--to', unsafe);
+    assert.equal(res.status, 2, unsafe);
+    assert.match(res.stderr, /refusing to replace/);
+  }
+  assert.equal(readFileSync(join(project, 'keep-me.txt'), 'utf8'), 'precious');
+  for (const unsafe of [SRC, join(SRC, '..'), ROOT, join(SRC, 'sub')]) {
+    const res = run('--to', unsafe);
+    assert.equal(res.status, 2, unsafe);
+    assert.match(res.stderr, /refusing to vendor/);
+  }
+  assert.deepEqual(diffCopy(SRC), []);
+  // a prior vendoring (older bytes recorded in its manifest) is upgraded in place
+  const copy = join(project, 'vendor-copy');
+  assert.equal(run('--to', copy).status, 0);
+  const manifestPath = join(copy, MANIFEST_NAME);
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  writeFileSync(join(copy, 'api.js'), 'older kit version');
+  manifest.files['api.js'] = createHash('sha256').update('older kit version').digest('hex');
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  assert.equal(run('--to', copy).status, 0);
+  assert.deepEqual(diffCopy(copy), []);
+  assert.equal(readFileSync(join(project, 'keep-me.txt'), 'utf8'), 'precious');
+});
+
+test('--to refuses a kit-named file it cannot prove is a kit file, unless --adopt', () => {
+  const script = join(ROOT, 'packages/connector-kit/scripts/vendor.mjs');
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  const dir = mkdtempSync(join(tmpdir(), 'kit-index-'));
+  writeFileSync(join(dir, 'index.js'), 'consumer entrypoint');
+  const res = run('--to', dir);
+  assert.equal(res.status, 2);
+  assert.match(res.stderr, /index\.js is not provably a connector-kit file/);
+  assert.equal(readFileSync(join(dir, 'index.js'), 'utf8'), 'consumer entrypoint');
+  // a locally edited file in a managed copy is also not ours to overwrite
+  const copy = join(dir, 'managed');
+  assert.equal(run('--to', copy).status, 0);
+  writeFileSync(join(copy, 'api.js'), 'local edit');
+  assert.equal(run('--to', copy).status, 2);
+  assert.equal(readFileSync(join(copy, 'api.js'), 'utf8'), 'local edit');
+  // explicit opt-in covers an old manifest-less copy
+  assert.equal(run('--to', copy, '--adopt').status, 0);
+  assert.deepEqual(diffCopy(copy), []);
+});
+
+test('--to never deletes: an unmanaged JavaScript-only directory is refused and survives', () => {
+  const script = join(ROOT, 'packages/connector-kit/scripts/vendor.mjs');
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  const dir = mkdtempSync(join(tmpdir(), 'kit-js-only-'));
+  writeFileSync(join(dir, 'app.js'), 'sentinel');
+  writeFileSync(join(dir, 'api.js'), 'kit-named neighbour is replaced, others are not');
+  const res = run('--to', dir);
+  assert.equal(res.status, 2);
+  assert.match(res.stderr, /app\.js/);
+  assert.equal(readFileSync(join(dir, 'app.js'), 'utf8'), 'sentinel');
+  assert.equal(readFileSync(join(dir, 'api.js'), 'utf8'), 'kit-named neighbour is replaced, others are not');
+  // a symlink to the kit source is resolved before the overlap check
+  const link = join(mkdtempSync(join(tmpdir(), 'kit-link-')), 'kit');
+  symlinkSync(SRC, link);
+  const viaLink = run('--to', link);
+  assert.equal(viaLink.status, 2);
+  assert.match(viaLink.stderr, /refusing to vendor/);
+  assert.deepEqual(diffCopy(SRC), []);
+});
+
+test('syncAll keeps the provenance rules: a locally edited managed file is refused unless adopted', () => {
+  const root = mkdtempSync(join(tmpdir(), 'kit-sync-'));
+  const app = join(root, 'apps/private/recipes/demo');
+  mkdirSync(app, { recursive: true });
+  writeFileSync(join(app, 'package.json'), '{}');
+  syncAll(root);
+  syncAll(root); // an untouched managed copy upgrades fine
+  const edited = join(app, VENDOR_DIR, 'index.js');
+  writeFileSync(edited, 'local edit');
+  assert.throws(() => syncAll(root), /not provably a connector-kit file/);
+  assert.equal(readFileSync(edited, 'utf8'), 'local edit');
+  syncAll(root, { adopt: true });
+  assert.deepEqual(diffCopy(join(app, VENDOR_DIR)), []);
+});
+
+test('--to refuses a manifest that is not a regular file and never writes through it', () => {
+  const script = join(ROOT, 'packages/connector-kit/scripts/vendor.mjs');
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  const base = mkdtempSync(join(tmpdir(), 'kit-manifest-link-'));
+  const victim = join(base, 'victim.txt');
+  writeFileSync(victim, 'precious');
+  const dir = join(base, 'copy');
+  mkdirSync(dir);
+  symlinkSync(victim, join(dir, MANIFEST_NAME));
+  const res = run('--to', dir, '--adopt');
+  assert.equal(res.status, 2);
+  assert.match(res.stderr, /not a regular file/);
+  assert.equal(readFileSync(victim, 'utf8'), 'precious');
+});
+
+test('--to --check reports a malformed, mismatched or non-regular manifest', () => {
+  const script = join(ROOT, 'packages/connector-kit/scripts/vendor.mjs');
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  const dir = join(mkdtempSync(join(tmpdir(), 'kit-manifest-check-')), 'copy');
+  assert.equal(run('--to', dir).status, 0);
+  assert.equal(run('--to', dir, '--check').status, 0);
+  const manifestPath = join(dir, MANIFEST_NAME);
+  const good = readFileSync(manifestPath, 'utf8');
+  for (const [bad, pattern] of [
+    ['not json {', /invalid .*not valid JSON/],
+    ['{"files":[]}', /invalid .*no files map/],
+    [good.replace(/[0-9a-f]{64}/, '0'.repeat(64)), /mismatch .*hashes differ/],
+  ]) {
+    writeFileSync(manifestPath, bad);
+    const res = run('--to', dir, '--check');
+    assert.equal(res.status, 1, bad);
+    assert.match(res.stderr, pattern);
+  }
+  unlinkSync(manifestPath);
+  symlinkSync(join(dir, 'does-not-exist'), manifestPath); // dangling link must not crash --check
+  const res = run('--to', dir, '--check');
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /not a regular file/);
 });
 
 test('recipe and example sources hold no token, signature or digest code of their own', () => {

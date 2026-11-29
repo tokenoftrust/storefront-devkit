@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://storefront.tokenoftrust.com/private-apps/contract/export-schemas/inventory_movements.schema.json",
+  "title": "inventory_movements export row",
+  "description": "One append-only inventory ledger movement per row: sku, location, signed quantity delta, reason and as-of stamp. Carries no actor name and no customer or order identity.",
+  "x-tot-maturity": "alpha",
+  "x-tot-dataset": "inventory_movements",
+  "x-tot-requiredScope": "inventory:read",
+  "x-tot-primaryKey": ["movementId"],
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["movementId", "sku", "locationId", "delta", "reason", "asOf"],
+  "properties": {
+    "movementId": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "sku": { "type": "string", "minLength": 1 },
+    "locationId": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$" },
+    "delta": { "type": "integer" },
+    "reason": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "asOf": { "type": "string", "format": "date-time" }
+  }
+}

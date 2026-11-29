@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://storefront.tokenoftrust.com/private-apps/contract/export-schemas/settlements.schema.json",
+  "title": "settlements export row",
+  "description": "One recorded processor settlement batch per row, the settlement.recorded shape plus the rolling reserve withheld. grossMinor - feeMinor = netMinor. Carries no customer identity.",
+  "x-tot-maturity": "alpha",
+  "x-tot-dataset": "settlements",
+  "x-tot-requiredScope": "accounting:read-ledger",
+  "x-tot-primaryKey": ["settlementId"],
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["settlementId", "currency", "grossMinor", "feeMinor", "netMinor", "entryCount", "settledAt", "updatedAt"],
+  "properties": {
+    "settlementId": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "currency": { "type": "string", "pattern": "^[A-Z]{3}$" },
+    "grossMinor": { "type": "integer" },
+    "feeMinor": { "type": "integer", "minimum": 0 },
+    "netMinor": { "type": "integer" },
+    "reserveHeldMinor": { "type": "integer", "minimum": 0 },
+    "entryCount": { "type": "integer", "minimum": 0 },
+    "settledAt": { "type": "string", "format": "date-time" },
+    "updatedAt": { "type": "string", "format": "date-time" }
+  }
+}
