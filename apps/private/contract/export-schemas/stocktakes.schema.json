@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://storefront.tokenoftrust.com/private-apps/contract/export-schemas/stocktakes.schema.json",
+  "title": "stocktakes export row",
+  "description": "One completed stocktake session per row, the inventory.stocktake.completed shape. Totals only: no sku lines, no actor, no customer identity.",
+  "x-tot-maturity": "alpha",
+  "x-tot-dataset": "stocktakes",
+  "x-tot-requiredScope": "inventory:read",
+  "x-tot-primaryKey": ["sessionId"],
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["sessionId", "locationId", "kind", "completedAt", "lineCount", "varianceCount", "netDelta"],
+  "properties": {
+    "sessionId": { "type": "string", "pattern": "^st_[A-Za-z0-9_-]{20}$" },
+    "locationId": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$" },
+    "kind": { "type": "string", "enum": ["full", "cycle"] },
+    "completedAt": { "type": "string", "format": "date-time" },
+    "lineCount": { "type": "integer", "minimum": 0 },
+    "varianceCount": { "type": "integer", "minimum": 0 },
+    "netDelta": { "type": "integer" }
+  }
+}

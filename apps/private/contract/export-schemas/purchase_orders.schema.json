@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://storefront.tokenoftrust.com/private-apps/contract/export-schemas/purchase_orders.schema.json",
+  "title": "purchase_orders export row",
+  "description": "One purchase order per row, the purchase_order.updated shape plus its total cost in integer minor units. No lines, no supplier contact, no customer data.",
+  "x-tot-maturity": "alpha",
+  "x-tot-dataset": "purchase_orders",
+  "x-tot-requiredScope": "purchasing:read",
+  "x-tot-primaryKey": ["poId"],
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["poId", "poNumber", "supplierId", "status", "version", "locationId", "currency", "totalCostMinor", "asOf"],
+  "properties": {
+    "poId": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$" },
+    "poNumber": { "type": "integer", "minimum": 1 },
+    "supplierId": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$" },
+    "status": { "type": "string", "enum": ["draft", "sent", "partially_received", "received", "closed"] },
+    "version": { "type": "integer", "minimum": 0 },
+    "locationId": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$" },
+    "currency": { "type": "string", "pattern": "^[A-Z]{3}$" },
+    "totalCostMinor": { "type": "integer", "minimum": 0 },
+    "asOf": { "type": "string", "format": "date-time" }
+  }
+}

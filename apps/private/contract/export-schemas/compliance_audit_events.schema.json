@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://storefront.tokenoftrust.com/private-apps/contract/export-schemas/compliance_audit_events.schema.json",
+  "title": "compliance_audit_events export row",
+  "description": "One order-keyed compliance evidence event per row: the outcome and its reason code, never the underlying identity data. Carries no customer identity, no verification document and no decision inputs.",
+  "x-tot-maturity": "alpha",
+  "x-tot-dataset": "compliance_audit_events",
+  "x-tot-requiredScope": "exports:read",
+  "x-tot-primaryKey": ["eventId"],
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["eventId", "orderId", "kind", "outcome", "occurredAt"],
+  "properties": {
+    "eventId": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "orderId": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "kind": { "type": "string", "enum": ["age_verification", "step_up", "hold", "restricted_state_block", "pact_eligibility", "adult_signature"] },
+    "outcome": { "type": "string", "enum": ["passed", "held", "blocked", "confirmed", "not_confirmed"] },
+    "reasonCode": { "type": "string", "pattern": "^[a-z0-9_]{1,64}$" },
+    "shippingStateCode": { "type": "string", "pattern": "^[A-Z]{2}$" },
+    "occurredAt": { "type": "string", "format": "date-time" }
+  }
+}

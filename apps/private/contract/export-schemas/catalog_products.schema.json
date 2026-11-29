@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://storefront.tokenoftrust.com/private-apps/contract/export-schemas/catalog_products.schema.json",
+  "title": "catalog_products export row",
+  "description": "One product per row, the catalog:read projection plus its regulated category and restricted states. No customer or order fields.",
+  "x-tot-maturity": "alpha",
+  "x-tot-dataset": "catalog_products",
+  "x-tot-requiredScope": "catalog:read",
+  "x-tot-primaryKey": ["handle"],
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["handle", "title", "status", "currency", "priceMinor", "updatedAt"],
+  "properties": {
+    "handle": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,119}$" },
+    "title": { "type": "string", "minLength": 1 },
+    "status": { "type": "string", "enum": ["active", "draft", "archived"] },
+    "currency": { "type": "string", "pattern": "^[A-Z]{3}$" },
+    "priceMinor": { "type": "integer", "minimum": 0 },
+    "regulatedCategory": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "restrictedStates": { "type": "array", "items": { "type": "string", "pattern": "^[A-Z]{2}$" }, "uniqueItems": true },
+    "updatedAt": { "type": "string", "format": "date-time" }
+  }
+}

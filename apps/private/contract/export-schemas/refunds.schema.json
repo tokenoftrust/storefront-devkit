@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://storefront.tokenoftrust.com/private-apps/contract/export-schemas/refunds.schema.json",
+  "title": "refunds export row",
+  "description": "One forwarded refund per row, the order.refunded shape plus the return disposition of the refunded units. Carries no customer identity.",
+  "x-tot-maturity": "alpha",
+  "x-tot-dataset": "refunds",
+  "x-tot-requiredScope": "accounting:read-ledger",
+  "x-tot-primaryKey": ["refundId"],
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["refundId", "orderId", "currency", "amountMinor", "occurredAt", "updatedAt"],
+  "properties": {
+    "refundId": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "orderId": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "currency": { "type": "string", "pattern": "^[A-Z]{3}$" },
+    "amountMinor": { "type": "integer", "minimum": 0 },
+    "disposition": { "type": "string", "enum": ["restocked", "quarantined", "damaged", "not_returned"] },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "updatedAt": { "type": "string", "format": "date-time" }
+  }
+}

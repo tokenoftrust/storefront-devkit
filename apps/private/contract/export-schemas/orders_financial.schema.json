@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://storefront.tokenoftrust.com/private-apps/contract/export-schemas/orders_financial.schema.json",
+  "title": "orders_financial export row",
+  "description": "One order per row with its itemized financial breakdown in integer minor units. Carries no customer identity: the shipping state is the 2-letter code only.",
+  "x-tot-maturity": "alpha",
+  "x-tot-dataset": "orders_financial",
+  "x-tot-requiredScope": "accounting:read-ledger",
+  "x-tot-primaryKey": ["orderId"],
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["orderId", "status", "currency", "subtotalMinor", "discountsMinor", "shippingMinor", "salesTaxMinor", "exciseTaxMinor", "complianceFeesMinor", "totalMinor", "refundedMinor", "placedAt", "updatedAt"],
+  "properties": {
+    "orderId": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "status": { "type": "string", "enum": ["created", "fulfilled", "cancelled"] },
+    "currency": { "type": "string", "pattern": "^[A-Z]{3}$" },
+    "subtotalMinor": { "type": "integer", "minimum": 0 },
+    "discountsMinor": { "type": "integer", "minimum": 0 },
+    "shippingMinor": { "type": "integer", "minimum": 0 },
+    "salesTaxMinor": { "type": "integer", "minimum": 0 },
+    "exciseTaxMinor": { "type": "integer", "minimum": 0 },
+    "complianceFeesMinor": { "type": "integer", "minimum": 0 },
+    "totalMinor": { "type": "integer", "minimum": 0 },
+    "refundedMinor": { "type": "integer", "minimum": 0 },
+    "shippingStateCode": { "type": "string", "pattern": "^[A-Z]{2}$" },
+    "verifiedAdultAttested": { "type": "boolean" },
+    "placedAt": { "type": "string", "format": "date-time" },
+    "updatedAt": { "type": "string", "format": "date-time" }
+  }
+}
