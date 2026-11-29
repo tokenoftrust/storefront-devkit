@@ -5,13 +5,14 @@
 //   node packages/connector-kit/scripts/vendor.mjs --check  exit 1 when a copy differs
 //   node packages/connector-kit/scripts/vendor.mjs --manifest            print version, per-file sha256 and a digest
 //   node packages/connector-kit/scripts/vendor.mjs --to <dir>            vendor into your own project
+//   node packages/connector-kit/scripts/vendor.mjs --to <dir> --adopt    also overwrite an old, manifest-less kit copy
 //   node packages/connector-kit/scripts/vendor.mjs --to <dir> --check    exit 1 when <dir> differs
 //   (npm run vendor / npm run vendor:check at the repo root wrap the first two)
 //
 // An app is any directory directly under apps/private/recipes or apps/private/examples
 // that has a package.json. Its copy lives at <app>/vendor/connector-kit/.
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -19,6 +20,7 @@ const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const KIT_SRC = join(ROOT, 'packages/connector-kit/src');
 const APP_PARENTS = ['apps/private/recipes', 'apps/private/examples'];
 export const VENDOR_DIR = 'vendor/connector-kit';
+export const MANIFEST_NAME = '.connector-kit-manifest.json';
 
 export function vendorTargets(root = ROOT) {
   return APP_PARENTS.flatMap((parent) => {
@@ -39,7 +41,7 @@ function listFiles(dir) {
 /** Human-readable differences between the kit source and one vendored copy; empty when identical. */
 export function diffCopy(copyDir, srcDir = KIT_SRC) {
   const want = listFiles(srcDir);
-  const have = listFiles(copyDir);
+  const have = listFiles(copyDir).filter((f) => f !== MANIFEST_NAME);
   const problems = [];
   for (const f of want) {
     if (!have.includes(f)) problems.push(`missing ${f}`);
@@ -84,7 +86,7 @@ function canonical(path) {
  * not one of the kit's files, since a same-named neighbour (say `app.js`) is not provably ours.
  * An empty, missing or existing kit-only copy (older versions of the same files) is accepted.
  */
-export function assertVendorTarget(target, srcDir = KIT_SRC) {
+export function assertVendorTarget(target, srcDir = KIT_SRC, { adopt = false } = {}) {
   const src = canonical(srcDir);
   const dest = canonical(target);
   if (dest === src || src.startsWith(dest + sep) || dest.startsWith(src + sep)) {
@@ -93,18 +95,45 @@ export function assertVendorTarget(target, srcDir = KIT_SRC) {
   if (!existsSync(dest)) return;
   if (!statSync(dest).isDirectory()) throw new Error(`refusing to vendor into ${target}: not a directory`);
   const known = new Set(listFiles(srcDir));
-  const strangers = readdirSync(dest, { withFileTypes: true }).filter((e) => !(e.isFile() && known.has(e.name)));
+  const entries = readdirSync(dest, { withFileTypes: true }).filter((e) => e.name !== MANIFEST_NAME);
+  const strangers = entries.filter((e) => !(e.isFile() && known.has(e.name)));
   if (strangers.length > 0) {
     throw new Error(`refusing to replace ${target}: it holds ${strangers.map((e) => e.name).slice(0, 3).join(', ')}, which is not part of connector-kit; pass an empty or kit-only directory`);
   }
+  // A kit-named file is ours only when its bytes are the current kit file or an unmodified file of a
+  // prior vendoring (recorded in the manifest we wrote then). Anything else may be a consumer's own
+  // file that shares a name (say index.js): refuse unless the caller adopts the directory explicitly.
+  const prior = readManifest(dest);
+  const unowned = entries.filter((e) => {
+    const have = sha256(readFileSync(join(dest, e.name)));
+    return have !== sha256(readFileSync(join(srcDir, e.name))) && prior[e.name] !== have;
+  });
+  if (unowned.length > 0 && !adopt) {
+    throw new Error(`refusing to overwrite ${target}: ${unowned.map((e) => e.name).slice(0, 3).join(', ')} is not provably a connector-kit file (no matching manifest entry); move it away, or pass --adopt if this directory is an old kit copy`);
+  }
 }
 
-/** Write the kit into a directory that is empty, missing or an existing kit copy. Deletes nothing. */
-export function vendorTo(dir, srcDir = KIT_SRC) {
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+
+function readManifest(dir) {
+  try {
+    return JSON.parse(readFileSync(join(dir, MANIFEST_NAME), 'utf8')).files ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Write the kit into a directory that is empty, missing or a provable kit copy, then record each
+ * file's sha256 in the manifest so a later upgrade can prove ownership. Deletes nothing.
+ */
+export function vendorTo(dir, srcDir = KIT_SRC, options = {}) {
   const target = canonical(dir);
-  assertVendorTarget(target, srcDir);
+  assertVendorTarget(target, srcDir, options);
   mkdirSync(target, { recursive: true });
   cpSync(srcDir, target, { recursive: true, force: true });
+  const files = Object.fromEntries(listFiles(srcDir).map((f) => [f, sha256(readFileSync(join(srcDir, f)))]));
+  writeFileSync(join(target, MANIFEST_NAME), `${JSON.stringify({ kit: 'storefront-connector-kit', files }, null, 2)}\n`);
   return target;
 }
 
@@ -114,7 +143,8 @@ export function checkAll(root = ROOT) {
 
 export function syncAll(root = ROOT) {
   const targets = vendorTargets(root);
-  for (const copy of targets) vendorTo(copy);
+  // the repo's own app copies live at a fixed convention path, so legacy (manifest-less) ones are adopted
+  for (const copy of targets) vendorTo(copy, KIT_SRC, { adopt: true });
   return targets;
 }
 
@@ -138,7 +168,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.log(`${to} matches connector-kit ${kitManifest().version}`);
   } else if (to) {
     try {
-      console.log(`vendored connector-kit ${kitManifest().version} into ${vendorTo(to)}`);
+      console.log(`vendored connector-kit ${kitManifest().version} into ${vendorTo(to, KIT_SRC, { adopt: args.includes('--adopt') })}`);
     } catch (err) {
       console.error(err.message);
       process.exit(2);

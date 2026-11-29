@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSyn
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkAll, diffCopy, kitManifest, vendorTargets } from '../scripts/vendor.mjs';
+import { MANIFEST_NAME, checkAll, diffCopy, kitManifest, vendorTargets } from '../scripts/vendor.mjs';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const SRC = join(ROOT, 'packages/connector-kit/src');
@@ -80,13 +80,37 @@ test('--to refuses a destination that holds other files, or the kit source and i
     assert.match(res.stderr, /refusing to vendor/);
   }
   assert.deepEqual(diffCopy(SRC), []);
-  // an existing (older) kit copy is upgraded in place
+  // a prior vendoring (older bytes recorded in its manifest) is upgraded in place
   const copy = join(project, 'vendor-copy');
   assert.equal(run('--to', copy).status, 0);
-  writeFileSync(join(copy, 'api.js'), 'old');
+  const manifestPath = join(copy, MANIFEST_NAME);
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  writeFileSync(join(copy, 'api.js'), 'older kit version');
+  manifest.files['api.js'] = createHash('sha256').update('older kit version').digest('hex');
+  writeFileSync(manifestPath, JSON.stringify(manifest));
   assert.equal(run('--to', copy).status, 0);
   assert.deepEqual(diffCopy(copy), []);
   assert.equal(readFileSync(join(project, 'keep-me.txt'), 'utf8'), 'precious');
+});
+
+test('--to refuses a kit-named file it cannot prove is a kit file, unless --adopt', () => {
+  const script = join(ROOT, 'packages/connector-kit/scripts/vendor.mjs');
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  const dir = mkdtempSync(join(tmpdir(), 'kit-index-'));
+  writeFileSync(join(dir, 'index.js'), 'consumer entrypoint');
+  const res = run('--to', dir);
+  assert.equal(res.status, 2);
+  assert.match(res.stderr, /index\.js is not provably a connector-kit file/);
+  assert.equal(readFileSync(join(dir, 'index.js'), 'utf8'), 'consumer entrypoint');
+  // a locally edited file in a managed copy is also not ours to overwrite
+  const copy = join(dir, 'managed');
+  assert.equal(run('--to', copy).status, 0);
+  writeFileSync(join(copy, 'api.js'), 'local edit');
+  assert.equal(run('--to', copy).status, 2);
+  assert.equal(readFileSync(join(copy, 'api.js'), 'utf8'), 'local edit');
+  // explicit opt-in covers an old manifest-less copy
+  assert.equal(run('--to', copy, '--adopt').status, 0);
+  assert.deepEqual(diffCopy(copy), []);
 });
 
 test('--to never deletes: an unmanaged JavaScript-only directory is refused and survives', () => {
