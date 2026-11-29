@@ -9,7 +9,29 @@ import { fileURLToPath } from 'node:url';
 
 const DIR = fileURLToPath(new URL('..', import.meta.url));
 const fixtures = JSON.parse(readFileSync(new URL('../fixtures/deliveries.json', import.meta.url), 'utf8'));
-const python = process.env.PYTHON ?? 'python3';
+
+// A sanitized PATH can put an old system python3 (macOS ships 3.9) ahead of a newer one, so probe
+// the usual names and locations and take the first interpreter that is 3.11 or newer.
+function findPython() {
+  const candidates = [
+    process.env.PYTHON,
+    process.env.PYTHON3,
+    'python3',
+    '/opt/homebrew/bin/python3',
+    '/usr/local/bin/python3',
+    'python3.14',
+    'python3.13',
+    'python3.12',
+    'python3.11',
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    const res = spawnSync(candidate, ['-I', '-c', 'import sys; print(sys.version_info >= (3, 11))'], { encoding: 'utf8' });
+    if (res.error === undefined && res.stdout.trim() === 'True') return candidate;
+  }
+  return process.env.PYTHON ?? 'python3';
+}
+
+const python = findPython();
 
 function run(args, input) {
   // -I isolates from user site/env (and ignores cwd), so callers put DIR on sys.path themselves.
