@@ -12,7 +12,7 @@
 // that has a package.json. Its copy lives at <app>/vendor/connector-kit/.
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
@@ -65,9 +65,30 @@ export function kitManifest(srcDir = KIT_SRC) {
   return { kit: 'storefront-connector-kit', version, digest, files };
 }
 
-/** Copy the kit into any directory (replacing it), e.g. your own project's vendor/connector-kit. */
+const KIT_FILE = /\.(js|d\.ts)$/;
+
+/**
+ * Refuse a destination that vendoring must never replace: the kit source itself, any ancestor or
+ * descendant of it, or a non-empty directory that is not shaped like a kit copy (only flat .js and
+ * .d.ts files). Replacing a mistaken `--to .` or `--to ~/project` would otherwise delete real files.
+ */
+export function assertVendorTarget(target, srcDir = KIT_SRC) {
+  const src = resolve(srcDir);
+  if (target === src || src.startsWith(target + sep) || target.startsWith(src + sep)) {
+    throw new Error(`refusing to vendor into ${target}: it is, contains or is inside the kit source`);
+  }
+  if (!existsSync(target)) return;
+  if (!statSync(target).isDirectory()) throw new Error(`refusing to vendor into ${target}: not a directory`);
+  const strangers = readdirSync(target, { withFileTypes: true }).filter((e) => !(e.isFile() && KIT_FILE.test(e.name)));
+  if (strangers.length > 0) {
+    throw new Error(`refusing to replace ${target}: it holds files that are not a connector-kit copy (${strangers.map((e) => e.name).slice(0, 3).join(', ')}); pass an empty or kit-only directory`);
+  }
+}
+
+/** Copy the kit into a directory (replacing an existing kit copy), e.g. your project's vendor/connector-kit. */
 export function vendorTo(dir, srcDir = KIT_SRC) {
   const target = resolve(dir);
+  assertVendorTarget(target, srcDir);
   rmSync(target, { recursive: true, force: true });
   mkdirSync(target, { recursive: true });
   cpSync(srcDir, target, { recursive: true });
@@ -80,11 +101,7 @@ export function checkAll(root = ROOT) {
 
 export function syncAll(root = ROOT) {
   const targets = vendorTargets(root);
-  for (const copy of targets) {
-    rmSync(copy, { recursive: true, force: true });
-    mkdirSync(copy, { recursive: true });
-    cpSync(KIT_SRC, copy, { recursive: true });
-  }
+  for (const copy of targets) vendorTo(copy);
   return targets;
 }
 
@@ -107,7 +124,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
     console.log(`${to} matches connector-kit ${kitManifest().version}`);
   } else if (to) {
-    console.log(`vendored connector-kit ${kitManifest().version} into ${vendorTo(to)}`);
+    try {
+      console.log(`vendored connector-kit ${kitManifest().version} into ${vendorTo(to)}`);
+    } catch (err) {
+      console.error(err.message);
+      process.exit(2);
+    }
   } else if (args.includes('--check')) {
     const problems = checkAll();
     if (problems.length > 0) {

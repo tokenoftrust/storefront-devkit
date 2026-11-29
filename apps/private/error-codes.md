@@ -18,7 +18,7 @@ Retryable means retrying later without changing the request can succeed (honour 
 
 | Code | Status | Surfaces | Cause | Remediation | Retryable |
 |---|---|---|---|---|---|
-| `invalid_token` | 401 | 52 v1 operations (see JSON) | Token missing, invalid, malformed, expired or revoked, another tenant's install, or a suspended or uninstalled install. Refusals on the typed-refusal routes are byte-identical and carry no detail. | Request a new token from the token endpoint; if that fails with invalid_client the install is suspended or uninstalled, so resume or reinstall it. | no |
+| `invalid_token` | 401 | 52 v1 operations (see JSON) | Token missing, invalid, malformed, expired or revoked, another tenant's install, or a suspended or uninstalled install. Refusals on the typed-refusal routes are byte-identical and carry no detail. | Request a new token from the token endpoint; if that fails with invalid_client, diagnose the client id and secret or assertion, the host's tenant and env, and the install state (see invalid_client: its causes are indistinguishable) before resuming or reinstalling. | no |
 
 ## 403 (API routes)
 

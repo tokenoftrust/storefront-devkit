@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,6 +59,34 @@ test('--to vendors into any directory and --to --check reports drift, without to
   assert.match(drift.stderr, /differs api\.js/);
   assert.equal(run('--to').status, 2);
   assert.equal(JSON.parse(run('--manifest').stdout).digest, kitManifest().digest);
+});
+
+test('--to refuses a destination that holds other files, or the kit source and its ancestors, and keeps them', () => {
+  const script = join(ROOT, 'packages/connector-kit/scripts/vendor.mjs');
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  const project = mkdtempSync(join(tmpdir(), 'kit-guard-'));
+  writeFileSync(join(project, 'keep-me.txt'), 'precious');
+  mkdirSync(join(project, 'src'));
+  writeFileSync(join(project, 'src', 'app.py'), 'print(1)');
+  for (const unsafe of [project, join(project, 'src')]) {
+    const res = run('--to', unsafe);
+    assert.equal(res.status, 2, unsafe);
+    assert.match(res.stderr, /refusing to replace/);
+  }
+  assert.equal(readFileSync(join(project, 'keep-me.txt'), 'utf8'), 'precious');
+  for (const unsafe of [SRC, join(SRC, '..'), ROOT, join(SRC, 'sub')]) {
+    const res = run('--to', unsafe);
+    assert.equal(res.status, 2, unsafe);
+    assert.match(res.stderr, /refusing to vendor/);
+  }
+  assert.deepEqual(diffCopy(SRC), []);
+  // an existing (older) kit copy is upgraded in place, including dropping a stale kit file
+  const copy = join(project, 'vendor-copy');
+  assert.equal(run('--to', copy).status, 0);
+  writeFileSync(join(copy, 'old-module.js'), '');
+  assert.equal(run('--to', copy).status, 0);
+  assert.deepEqual(diffCopy(copy), []);
+  assert.equal(readFileSync(join(project, 'keep-me.txt'), 'utf8'), 'precious');
 });
 
 test('recipe and example sources hold no token, signature or digest code of their own', () => {
