@@ -3,11 +3,16 @@
 //
 //   node packages/connector-kit/scripts/vendor.mjs          copy the kit into every app
 //   node packages/connector-kit/scripts/vendor.mjs --check  exit 1 when a copy differs
+//   node packages/connector-kit/scripts/vendor.mjs --manifest            print version, per-file sha256 and a digest
+//   node packages/connector-kit/scripts/vendor.mjs --to <dir>            vendor into your own project
+//   node packages/connector-kit/scripts/vendor.mjs --to <dir> --check    exit 1 when <dir> differs
+//   (npm run vendor / npm run vendor:check at the repo root wrap the first two)
 //
 // An app is any directory directly under apps/private/recipes or apps/private/examples
 // that has a package.json. Its copy lives at <app>/vendor/connector-kit/.
+import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
@@ -44,6 +49,31 @@ export function diffCopy(copyDir, srcDir = KIT_SRC) {
   return problems;
 }
 
+/**
+ * Manifest of the kit source: every file with its sha256 and size, plus one digest over all of them.
+ * Record it in a vendoring project to prove which kit version it holds (`--manifest` prints it).
+ */
+export function kitManifest(srcDir = KIT_SRC) {
+  const files = Object.fromEntries(
+    listFiles(srcDir).map((f) => {
+      const bytes = readFileSync(join(srcDir, f));
+      return [f, { sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length }];
+    }),
+  );
+  const digest = createHash('sha256').update(JSON.stringify(files)).digest('hex');
+  const { version } = JSON.parse(readFileSync(join(srcDir, '..', 'package.json'), 'utf8'));
+  return { kit: 'storefront-connector-kit', version, digest, files };
+}
+
+/** Copy the kit into any directory (replacing it), e.g. your own project's vendor/connector-kit. */
+export function vendorTo(dir, srcDir = KIT_SRC) {
+  const target = resolve(dir);
+  rmSync(target, { recursive: true, force: true });
+  mkdirSync(target, { recursive: true });
+  cpSync(srcDir, target, { recursive: true });
+  return target;
+}
+
 export function checkAll(root = ROOT) {
   return vendorTargets(root).flatMap((copy) => diffCopy(copy).map((p) => `${relative(root, copy)}: ${p}`));
 }
@@ -59,7 +89,26 @@ export function syncAll(root = ROOT) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  if (process.argv.includes('--check')) {
+  const args = process.argv.slice(2);
+  const toIndex = args.indexOf('--to');
+  const to = toIndex >= 0 ? args[toIndex + 1] : undefined;
+  if (toIndex >= 0 && !to) {
+    console.error('--to needs a directory');
+    process.exit(2);
+  }
+  if (args.includes('--manifest')) {
+    console.log(JSON.stringify(kitManifest(), null, 2));
+  } else if (to && args.includes('--check')) {
+    const problems = diffCopy(resolve(to));
+    if (problems.length > 0) {
+      console.error(`${to} differs from packages/connector-kit/src:\n${problems.map((p) => `  ${p}`).join('\n')}`);
+      console.error(`run: node packages/connector-kit/scripts/vendor.mjs --to ${to}`);
+      process.exit(1);
+    }
+    console.log(`${to} matches connector-kit ${kitManifest().version}`);
+  } else if (to) {
+    console.log(`vendored connector-kit ${kitManifest().version} into ${vendorTo(to)}`);
+  } else if (args.includes('--check')) {
     const problems = checkAll();
     if (problems.length > 0) {
       console.error(`vendored connector-kit differs from packages/connector-kit/src:\n${problems.map((p) => `  ${p}`).join('\n')}`);

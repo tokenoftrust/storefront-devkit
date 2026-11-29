@@ -2,11 +2,13 @@
 // and no app may carry its own signature or token code.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkAll, diffCopy, vendorTargets } from '../scripts/vendor.mjs';
+import { checkAll, diffCopy, kitManifest, vendorTargets } from '../scripts/vendor.mjs';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const SRC = join(ROOT, 'packages/connector-kit/src');
@@ -33,6 +35,30 @@ test('a drifted copy is reported by file', () => {
   writeFileSync(join(copy, 'api.js'), `${readFileSync(join(SRC, 'api.js'), 'utf8')}\n// edited`);
   writeFileSync(join(copy, 'extra.js'), '');
   assert.deepEqual(diffCopy(copy).sort(), ['differs api.js', 'extra extra.js']);
+});
+
+test('kitManifest lists every source file with a sha256 and a stable digest', () => {
+  const manifest = kitManifest();
+  assert.deepEqual(Object.keys(manifest.files), readdirSync(SRC).sort());
+  assert.match(manifest.digest, /^[0-9a-f]{64}$/);
+  assert.equal(manifest.version, JSON.parse(readFileSync(join(SRC, '..', 'package.json'), 'utf8')).version);
+  assert.deepEqual(kitManifest(), manifest);
+  assert.equal(manifest.files['index.d.ts'].sha256, createHash('sha256').update(readFileSync(join(SRC, 'index.d.ts'))).digest('hex'));
+});
+
+test('--to vendors into any directory and --to --check reports drift, without touching the repo', () => {
+  const script = join(ROOT, 'packages/connector-kit/scripts/vendor.mjs');
+  const dir = join(mkdtempSync(join(tmpdir(), 'kit-to-')), 'vendor', 'connector-kit');
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  assert.equal(run('--to', dir).status, 0);
+  assert.deepEqual(diffCopy(dir), []);
+  assert.equal(run('--to', dir, '--check').status, 0);
+  writeFileSync(join(dir, 'api.js'), 'tampered');
+  const drift = run('--to', dir, '--check');
+  assert.equal(drift.status, 1);
+  assert.match(drift.stderr, /differs api\.js/);
+  assert.equal(run('--to').status, 2);
+  assert.equal(JSON.parse(run('--manifest').stdout).digest, kitManifest().digest);
 });
 
 test('recipe and example sources hold no token, signature or digest code of their own', () => {

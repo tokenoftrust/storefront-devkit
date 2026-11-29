@@ -1,5 +1,5 @@
 export const KIT_VERSION: string;
-export const CONTRACT_VERSION: 'private-apps@1.4';
+export const CONTRACT_VERSION: 'private-apps@1.8';
 
 export interface RetryPolicy {
   maxAttempts: number;
@@ -508,4 +508,534 @@ export interface SalesVelocityReport {
 
 export interface ReportList {
   reports: SalesVelocityReport[];
+  availableReports: ReportAvailability[];
 }
+
+// Private Apps 1.8.0 additions. All money is integer minor units unless a field says otherwise.
+
+type CurrencyCode = string;
+type IsoDateTime = string;
+
+export interface ReportAvailability {
+  id: string;
+  title: string;
+  requiredScopes: string[];
+  formats: ('json' | 'csv')[];
+}
+
+export type ReportId =
+  | 'sales-velocity' | 'excise-by-state' | 'sales-tax-summary'
+  | 'compliance-audit-summary' | 'margin-and-refunds-by-sku' | 'attribution-roi';
+
+export interface ReportWindow {
+  days: number;
+  from: IsoDateTime;
+  to: IsoDateTime;
+}
+
+export interface ComplianceAuditSummary {
+  totalOrders: number;
+  verifiedAdultCount: number;
+  stepUpCount: number;
+  holdsByReason: Record<string, number>;
+  restrictedStateBlocksByState: Record<string, number>;
+  pactEligibleShipments: number;
+  adultSignatureConfirmedCount: number;
+  disputeCount: number;
+  disputeRateBps: number;
+}
+
+/** GET /reports/{reportId} (format=json). `rows` keys are the report's CSV columns. */
+export interface Report {
+  id: string;
+  title: string;
+  generatedAt: IsoDateTime;
+  format: 'json';
+  window: ReportWindow;
+  skus?: Record<string, unknown>[];
+  summary?: ComplianceAuditSummary;
+  rows?: Record<string, string | number | null>[];
+}
+
+export interface ReportReadQuery {
+  from?: string | Date;
+  to?: string | Date;
+  windowDays?: number;
+  format?: 'json' | 'csv';
+}
+
+export interface ReportListQuery {
+  windowDays?: number;
+}
+
+export interface AccountingAmountLine {
+  code: string;
+  amountMinor: number;
+}
+
+export type AccountingEntryKind = 'sale' | 'refund' | 'dispute' | 'dispute_reversal';
+export type AccountingTargetSystem = 'qbo' | 'xero' | 'netsuite' | 'other';
+
+export interface AccountingEntry {
+  entryId: string;
+  entryKind: AccountingEntryKind;
+  orderId: string;
+  refundId?: string;
+  disputeId?: string;
+  currency: CurrencyCode;
+  netMerchandiseMinor: number;
+  shippingMinor: number;
+  complianceFeesMinor: number;
+  salesTaxMinor: number;
+  exciseTaxMinor: number;
+  totalMinor: number;
+  complianceFees: AccountingAmountLine[];
+  salesTaxLines: AccountingAmountLine[];
+  exciseTaxLines: AccountingAmountLine[];
+  balancingCheckPassed: boolean;
+  occurredAt: IsoDateTime;
+  recordedAt: IsoDateTime;
+  postedStatus: 'posted' | 'unposted';
+  externalAccountingRef: string | null;
+  targetSystem: AccountingTargetSystem | null;
+}
+
+/** GET /orders/{id}/financial-breakdown. Totals and currency are null when entries mix currencies. */
+export interface OrderFinancialBreakdown {
+  orderId: string;
+  currency: CurrencyCode | null;
+  netMerchandiseMinor: number | null;
+  shippingMinor: number | null;
+  complianceFeesMinor: number | null;
+  salesTaxMinor: number | null;
+  exciseTaxMinor: number | null;
+  totalMinor: number | null;
+  refundedMinor: number | null;
+  balancingCheckPassed: boolean;
+  entries: AccountingEntry[];
+}
+
+export interface AccountingFeedPage {
+  limit: number;
+  nextCursor: string | null;
+}
+
+export interface AccountingEntryList {
+  entries: AccountingEntry[];
+  page: AccountingFeedPage;
+}
+
+export interface AccountingEntryListQuery {
+  cursor?: string;
+  updatedSince?: string | Date;
+  entryType?: 'order' | 'refund' | 'dispute';
+  postedStatus?: 'posted' | 'unposted';
+  /** 1..200, default 50. */
+  limit?: number;
+}
+
+export interface AccountingSettlement {
+  settlementId: string;
+  currency: CurrencyCode;
+  grossMinor: number;
+  feeMinor: number;
+  netMinor: number;
+  entryCount: number;
+  settledAt: IsoDateTime;
+  updatedAt: IsoDateTime;
+}
+
+export interface AccountingSettlementList {
+  settlements: AccountingSettlement[];
+  page: AccountingFeedPage;
+}
+
+export interface AccountingSettlementListQuery {
+  cursor?: string;
+  updatedSince?: string | Date;
+  /** 1..200, default 50. */
+  limit?: number;
+}
+
+export interface AccountingExternalRefWrite {
+  /** 1..128 characters of letters, digits and `._:-`. */
+  externalAccountingRef: string;
+  targetSystem: AccountingTargetSystem;
+}
+
+export interface AccountingExternalRefReceipt {
+  entryId: string;
+  externalAccountingRef: string;
+  targetSystem: AccountingTargetSystem;
+  recordedAt: IsoDateTime;
+}
+
+export interface OrderAttributionClick {
+  clickId: string | null;
+  affiliateRef: string | null;
+  sub1: string | null;
+  sub2: string | null;
+}
+
+/** GET /orders/{id}/attribution-context. */
+export interface OrderAttributionContext {
+  orderId: string;
+  status: 'paid' | 'cancelled' | 'refunded';
+  currency: string;
+  customerHash: string;
+  isFirstOrderForInstall: boolean;
+  commissionableSubtotalMinor: number;
+  excludedExciseMinor: number;
+  excludedSalesTaxMinor: number;
+  excludedShippingAndFeesMinor: number;
+  lineItems: { sku: string; handle?: string; quantity: number; commissionableLineMinor: number }[];
+  click: OrderAttributionClick | null;
+  paidAt: IsoDateTime;
+}
+
+export type ExportDataset =
+  | 'orders_financial' | 'order_lines' | 'refunds' | 'settlements' | 'catalog_products'
+  | 'inventory_movements' | 'stocktakes' | 'purchase_orders' | 'attributions' | 'compliance_audit_events';
+export type ExportFormat = 'ndjson' | 'csv';
+export type ExportErrorCode = 'timeout' | 'source_unavailable' | 'row_limit_exceeded';
+
+export interface ExportJobCreate {
+  dataset: ExportDataset;
+  format: ExportFormat;
+  compression?: 'gzip' | 'none';
+  from?: string;
+  /** Must be after `from`. */
+  to?: string;
+  updatedSince?: string;
+}
+
+export interface ExportJobAccepted {
+  exportId: string;
+  dataset: ExportDataset;
+  format: ExportFormat;
+  status: 'queued';
+  schemaVersion: '1';
+  createdAt: IsoDateTime;
+}
+
+export interface ExportJobPart {
+  part: number;
+  byteSize: number;
+  sha256Digest: string;
+}
+
+/** Job metadata. Never carries a URL or a storage key. */
+export interface ExportJob {
+  exportId: string;
+  dataset: ExportDataset;
+  format: ExportFormat;
+  compression: 'gzip' | 'none';
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'expired';
+  schemaVersion: '1';
+  from?: string | null;
+  to?: string | null;
+  updatedSince?: string | null;
+  createdAt: IsoDateTime;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  expiresAt?: string | null;
+  rowCount?: number | null;
+  byteSize?: number | null;
+  sha256Digest?: string | null;
+  watermarkMaxUpdatedAt?: string | null;
+  errorCode?: ExportErrorCode | null;
+  parts: ExportJobPart[];
+}
+
+export interface ExportJobList {
+  exports: ExportJob[];
+}
+
+export interface ExportListQuery {
+  /** 1..50, default 50. */
+  limit?: number;
+}
+
+/** GET /exports/{exportId}/download: a 15-minute presigned link for one part. */
+export interface ExportDownload {
+  url: string;
+  expiresAt: IsoDateTime;
+  sha256Digest: string;
+}
+
+export interface ExportDownloadQuery {
+  /** Zero-based part index, default 0. */
+  part?: number;
+}
+
+export type ExportRefusalCode =
+  | 'bad_request' | 'scope_denied' | 'entitlement_required' | 'install_inactive' | 'not_found'
+  | 'idempotency_conflict' | 'export_not_ready' | 'export_expired' | 'rate_limited' | 'unconfigured';
+
+export type AttributionCodeSuspendReason =
+  | 'fda_claim_violation' | 'youth_targeting' | 'missing_warning' | 'fraud_suspected' | 'partner_terminated';
+
+export interface AttributionRecord {
+  attributionId: string;
+  orderId: string;
+  campaign?: string;
+  referralCode?: string;
+  commission?: { amount?: number; currency?: string };
+  recordedAt: IsoDateTime;
+}
+
+export interface AttributionList {
+  attributions: AttributionRecord[];
+  nextCursor?: string;
+}
+
+export interface AttributionListQuery {
+  /** 1..100, default 50. */
+  limit?: number;
+  cursor?: string;
+}
+
+export interface AttributionCodeSuspend {
+  reason: AttributionCodeSuspendReason;
+  /** An https URL; shown to the store owner only. */
+  evidenceUrl?: string;
+  /** 1..500 characters; shown to the store owner only. */
+  note?: string;
+}
+
+export interface AttributionCodeSuspension {
+  code: string;
+  reason: AttributionCodeSuspendReason;
+  suspendedAt: IsoDateTime;
+}
+
+export type MarketingConsentState = 'subscribed' | 'unsubscribed' | 'none';
+
+export interface CustomerMarketingConsent {
+  customerHash: string;
+  emailConsent: MarketingConsentState;
+  smsConsent: MarketingConsentState;
+  updatedAt?: IsoDateTime;
+}
+
+/** One opted-in customer's contact. A value is present only while its channel is `subscribed`. */
+export interface MarketingContact {
+  customerHash: string;
+  email?: string;
+  phoneE164?: string;
+  emailConsent: MarketingConsentState;
+  smsConsent: MarketingConsentState;
+  emailOptInAt?: IsoDateTime;
+  smsOptInAt?: IsoDateTime;
+}
+
+export interface MarketingOptOutWrite {
+  channel: 'email' | 'sms' | 'all';
+  reason: 'unsubscribe' | 'hard_bounce' | 'spam_complaint' | 'carrier_stop';
+  occurredAt: string;
+}
+
+/** Closed refusal body of the /customers/* routes. */
+export interface CustomerRefusal {
+  code: string;
+  error: string;
+}
+
+/** Closed refusal body of the /exports routes. */
+export interface ExportRefusal {
+  code: ExportRefusalCode;
+  error: string;
+}
+
+/**
+ * Every 1.8.0 operation by OpenAPI operationId: HTTP method, path under /api/apps/v1, required
+ * scope, and request and response shapes. `idempotent: true` means the Idempotency-Key header is
+ * required (ApiClient generates one when omitted).
+ */
+export interface PrivateAppsV18Operations {
+  getOrderAttributionContext: {
+    method: 'GET'; path: '/orders/{id}/attribution-context'; scope: 'attribution:read';
+    query: never; body: never; response: OrderAttributionContext; idempotent: false;
+  };
+  getOrderFinancialBreakdown: {
+    method: 'GET'; path: '/orders/{id}/financial-breakdown'; scope: 'accounting:read-ledger';
+    query: never; body: never; response: OrderFinancialBreakdown; idempotent: false;
+  };
+  listAccountingEntries: {
+    method: 'GET'; path: '/accounting/entries'; scope: 'accounting:read-ledger';
+    query: AccountingEntryListQuery; body: never; response: AccountingEntryList; idempotent: false;
+  };
+  writeAccountingEntryExternalRef: {
+    method: 'POST'; path: '/accounting/entries/{entryId}/external-ref'; scope: 'accounting:write-ref';
+    query: never; body: AccountingExternalRefWrite; response: AccountingExternalRefReceipt; idempotent: true;
+  };
+  listAccountingSettlements: {
+    method: 'GET'; path: '/accounting/settlements'; scope: 'accounting:read-ledger';
+    query: AccountingSettlementListQuery; body: never; response: AccountingSettlementList; idempotent: false;
+  };
+  getReport: {
+    method: 'GET'; path: '/reports/{reportId}'; scope: 'reports:read';
+    query: ReportReadQuery; body: never; response: Report | string; idempotent: false;
+  };
+  createExport: {
+    method: 'POST'; path: '/exports'; scope: 'exports:create';
+    query: never; body: ExportJobCreate; response: ExportJobAccepted; idempotent: true;
+  };
+  listExports: {
+    method: 'GET'; path: '/exports'; scope: 'exports:read';
+    query: ExportListQuery; body: never; response: ExportJobList; idempotent: false;
+  };
+  getExport: {
+    method: 'GET'; path: '/exports/{exportId}'; scope: 'exports:read';
+    query: never; body: never; response: ExportJob; idempotent: false;
+  };
+  downloadExport: {
+    method: 'GET'; path: '/exports/{exportId}/download'; scope: 'exports:read';
+    query: ExportDownloadQuery; body: never; response: ExportDownload; idempotent: false;
+  };
+  listAttributions: {
+    method: 'GET'; path: '/attribution'; scope: 'attribution:read';
+    query: AttributionListQuery; body: never; response: AttributionList; idempotent: false;
+  };
+  suspendAttributionCode: {
+    method: 'POST'; path: '/attribution/codes/{code}/suspend'; scope: 'attribution:manage-codes';
+    query: never; body: AttributionCodeSuspend; response: AttributionCodeSuspension; idempotent: true;
+  };
+  readCustomerMarketingConsent: {
+    method: 'GET'; path: '/customers/{customerHash}/consent'; scope: 'customers:read-minimal';
+    query: never; body: never; response: CustomerMarketingConsent; idempotent: false;
+  };
+  readCustomerMarketingContact: {
+    method: 'GET'; path: '/customers/{customerHash}/marketing-contact'; scope: 'customers:read-marketing-contact';
+    query: never; body: never; response: MarketingContact; idempotent: false;
+  };
+  writeCustomerMarketingOptOut: {
+    method: 'POST'; path: '/customers/{customerHash}/marketing-opt-out'; scope: 'customers:write-marketing-consent';
+    query: never; body: MarketingOptOutWrite; response: CustomerMarketingConsent; idempotent: true;
+  };
+}
+
+// Webhook event data (asyncapi.yaml). Event names omit EVENT_TYPE_PREFIX.
+
+/** order.invoiced. Closed payload; major units for money. */
+export interface OrderInvoicedData {
+  orderId: string;
+  invoiceNumber: string;
+  quoteId?: string;
+  settlementMode: 'net_terms' | 'offline_transfer' | 'foxy_pay_link';
+  netTermsDays?: number;
+  dueAt?: IsoDateTime;
+  currency: CurrencyCode;
+  subtotal: number;
+  total: number;
+  lineItems: { sku: string; handle?: string; quantity: number; lineTotal?: number }[];
+  issuedAt: IsoDateTime;
+}
+
+/** invoice.settled (there is no order.settled event). */
+export interface InvoiceSettledData {
+  orderId: string;
+  invoiceNumber: string;
+  settlementMode: 'net_terms' | 'offline_transfer' | 'foxy_pay_link';
+  currency: CurrencyCode;
+  total: number;
+  settledAt: IsoDateTime;
+}
+
+export interface OrderRefundedData {
+  orderId: string;
+  refundId: string;
+  currency: CurrencyCode;
+  amountMinor: number;
+  occurredAt: IsoDateTime;
+}
+
+export interface OrderDisputedData {
+  orderId: string;
+  disputeId: string;
+  status: 'opened' | 'won';
+  currency: CurrencyCode;
+  amountMinor: number;
+  occurredAt: IsoDateTime;
+}
+
+/** grossMinor - feeMinor = netMinor. */
+export interface SettlementRecordedData {
+  settlementId: string;
+  currency: CurrencyCode;
+  grossMinor: number;
+  feeMinor: number;
+  netMinor: number;
+  entryCount: number;
+  settledAt: IsoDateTime;
+}
+
+export interface CatalogProductUpdateData {
+  handle: string;
+}
+
+export interface CustomerMarketingConsentUpdatedData {
+  customerHash: string;
+  marketingConsent: boolean;
+  updatedAt?: IsoDateTime;
+}
+
+export interface AttributionFinalizedData {
+  attributionId: string;
+  orderId: string;
+  campaign?: string;
+}
+
+export interface CheckoutAbandonedData {
+  checkoutId: string;
+  currency: CurrencyCode;
+  subtotalMinor: number;
+  lineCount: number;
+  abandonedAt: IsoDateTime;
+}
+
+/** Never carries a download URL: pull one with downloadExport. */
+export interface ExportCompletedData {
+  exportId: string;
+  dataset: ExportDataset;
+  format: ExportFormat;
+  schemaVersion: '1';
+  rowCount: number;
+  byteSize: number;
+  sha256Digest: string;
+  watermarkMaxUpdatedAt?: IsoDateTime;
+  partCount: number;
+  expiresAt: IsoDateTime;
+  completedAt: IsoDateTime;
+}
+
+export interface ExportFailedData {
+  exportId: string;
+  dataset: ExportDataset;
+  errorCode: ExportErrorCode;
+  failedAt: IsoDateTime;
+}
+
+/** Event name (without EVENT_TYPE_PREFIX) to its data payload, for the events typed here. */
+export interface WebhookEventDataMap {
+  'catalog.product.updated': CatalogProductUpdateData;
+  'order.invoiced': OrderInvoicedData;
+  'order.refunded': OrderRefundedData;
+  'order.disputed': OrderDisputedData;
+  'invoice.settled': InvoiceSettledData;
+  'settlement.recorded': SettlementRecordedData;
+  'customer.marketing_consent.updated': CustomerMarketingConsentUpdatedData;
+  'attribution.finalized': AttributionFinalizedData;
+  'checkout.abandoned': CheckoutAbandonedData;
+  'export.completed': ExportCompletedData;
+  'export.failed': ExportFailedData;
+  'fulfillment.assignment.created': FulfillmentAssignmentData;
+  'fulfillment.assignment.updated': FulfillmentAssignmentData;
+}
+
+export type TypedWebhookEventName = keyof WebhookEventDataMap;
+
+/** A WebhookEvent narrowed to one named event and its data payload. */
+export type TypedWebhookEvent<Name extends TypedWebhookEventName = TypedWebhookEventName> = {
+  [N in Name]: Omit<WebhookEvent<WebhookEventDataMap[N] & object>, 'type'> & { type: `${typeof EVENT_TYPE_PREFIX}${N}` };
+}[Name];

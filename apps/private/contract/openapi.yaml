@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Storefront Private Apps API
-  version: "1.7.0"
+  version: "1.8.0"
   x-contractVersion: "1"
   description: >
     Scoped, least-privilege API for installed Storefront Private Apps. All access is
@@ -71,10 +71,26 @@ tags:
       order never changes stock until a receipt is posted against it.
   - name: reports
     description: Report snapshots.
+  - name: exports
+    description: >
+      Asynchronous bulk exports of one pre-defined dataset (export-schemas/) into the platform's
+      own bucket. The app pulls each part through a 15-minute download link; files expire 24
+      hours after the job completes.
   - name: attribution
     description: App-owned idempotent attribution writes.
   - name: webhooks
     description: Delivery health and admin replay.
+  - name: customers
+    description: >
+      A customer named by the install's opaque `customerHash`: marketing consent state, the
+      owner-consented marketing contact read, and revoke-only opt-out write-back. A hash is
+      stable per (tenant, install) and never comparable across installs.
+  - name: accounting
+    description: >
+      The tenant's financial sub-ledger for accounting and ERP connectors: cent-exact signed
+      entries per order, refund and dispute, processor settlement batches, and the insert-once
+      external GL document reference an app records on an entry. Integer minor units only; no
+      customer identity.
   - name: fulfillment
     description: >
       Merchant-configured fulfillment processor. An install acts only on orders whose active
@@ -414,6 +430,223 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
+  /orders/{id}/attribution-context:
+    get:
+      x-tot-maturity: alpha
+      tags: [attribution]
+      operationId: getOrderAttributionContext
+      summary: Read the order-time attribution context of one paid order
+      x-requiredScope: attribution:read
+      description: >
+        Requires scope `attribution:read`. Resolved against the install's tenant and the host's
+        routed stage; another tenant's or stage's order, or an unknown one, answers 404
+        `not_found`. `commissionableSubtotalMinor` is net merchandise only: excise tax, sales tax,
+        shipping and compliance fees are excluded and reported separately. Line items split that
+        subtotal by largest remainder and always sum to it. `customerHash` is the calling install's
+        own opaque digest, and `isFirstOrderForInstall` is answered per (tenant, install, customer)
+        within the stage. `click` carries the first-party click identifiers the cart echoed at
+        checkout, or null. Response is `cache-control: no-store`.
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9._:-]{1,256}$' }
+      responses:
+        '200':
+          description: Attribution context of the order.
+          headers:
+            tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+            traceparent: { $ref: '#/components/headers/Traceparent' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderAttributionContext' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
+  /orders/{id}/financial-breakdown:
+    get:
+      x-tot-maturity: alpha
+      tags: [accounting]
+      operationId: getOrderFinancialBreakdown
+      summary: Read one order's financial sub-ledger entries and net totals
+      x-requiredScope: accounting:read-ledger
+      description: >
+        Requires scope `accounting:read-ledger`. Returns every financial sub-ledger entry of one
+        order in the installed tenant and routed stage (the sale, each refund, each dispute and
+        dispute reversal), oldest recorded first, with signed integer minor-unit amounts and the
+        order's net totals. Net totals and `currency` are null when the entries carry more than
+        one currency. Each entry satisfies `netMerchandiseMinor + shippingMinor + Σ complianceFees
+        + Σ salesTaxLines + Σ exciseTaxLines = totalMinor`; `balancingCheckPassed` reports that
+        check recomputed on read. An order with no entries, or another tenant's or stage's order,
+        answers 404 `not_found`. Carries no customer identity. Response is `cache-control: no-store`.
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9._:-]{1,256}$' }
+      responses:
+        '200':
+          description: The order's sub-ledger entries and net totals.
+          headers:
+            tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+            traceparent: { $ref: '#/components/headers/Traceparent' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderFinancialBreakdown' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
+  /accounting/entries:
+    get:
+      x-tot-maturity: alpha
+      tags: [accounting]
+      operationId: listAccountingEntries
+      summary: List the financial sub-ledger as a chronological journal feed
+      x-requiredScope: accounting:read-ledger
+      description: >
+        Requires scope `accounting:read-ledger`. The installed tenant's routed-stage sub-ledger
+        entries, oldest recorded first, keyset-paged over `(recordedAt, entryId)` with 1..200
+        entries per page (default 50). Entries are append-only, so `updatedSince` selects entries
+        recorded at or after the instant; recording an external reference changes an entry's
+        `postedStatus`, which the `postedStatus` filter selects. `entryType` selects `order` (sale
+        entries), `refund`, or `dispute` (disputes and dispute reversals). `nextCursor` is a
+        position bound to this install, tenant, stage and the exact filters of the request; send it
+        back with the same filters, and anything else answers 400 `invalid_cursor`. An unknown or
+        repeated query parameter answers 400 `bad_request`. Carries no customer identity. Response
+        is `cache-control: no-store`.
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+        - name: cursor
+          in: query
+          schema: { type: string, maxLength: 512 }
+        - name: updatedSince
+          in: query
+          schema: { type: string, format: date-time }
+        - name: entryType
+          in: query
+          schema: { type: string, enum: [order, refund, dispute] }
+        - name: postedStatus
+          in: query
+          schema: { type: string, enum: [posted, unposted] }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        '200':
+          description: One page of sub-ledger entries.
+          headers:
+            tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+            traceparent: { $ref: '#/components/headers/Traceparent' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AccountingEntryList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
+  /accounting/entries/{entryId}/external-ref:
+    post:
+      x-tot-maturity: alpha
+      tags: [accounting]
+      operationId: writeAccountingEntryExternalRef
+      summary: Record the external GL document reference on a sub-ledger entry (idempotent)
+      x-requiredScope: accounting:write-ref
+      description: >
+        Requires scope `accounting:write-ref`. Records the external GL or ERP document reference
+        (`externalAccountingRef`, 1..128 characters of letters, digits and `._:-`) and its
+        `targetSystem` (`qbo`, `xero`, `netsuite` or `other`) on one sub-ledger entry of the
+        installed tenant and routed stage. `Idempotency-Key` is REQUIRED and bound to the entry id
+        and canonical body: a same-key, same-body retry returns 200 with the original receipt; a
+        same-key retry with a different body or entry answers 409 `idempotency_conflict`. The
+        reference is insert-once: recording the same reference and target system again is
+        idempotent (200), and a different one answers 409 `accounting_ref_conflict`. An unknown
+        entry, or another tenant's or stage's entry, answers 404 `not_found`. Each recorded
+        reference writes one append-only audit row holding `sha256(externalAccountingRef)`, never
+        the reference. The write never changes an entry's amounts. Response is
+        `cache-control: no-store`.
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - name: entryId
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AccountingExternalRefWrite' }
+      responses:
+        '200':
+          description: The reference is recorded, was already recorded identically, or this is the replay under the same key.
+          headers:
+            tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+            traceparent: { $ref: '#/components/headers/Traceparent' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AccountingExternalRefReceipt' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: '`idempotency_conflict` (Idempotency-Key reused with a different entry or body) or `accounting_ref_conflict` (a different external reference is already recorded on the entry).'
+          headers:
+            tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
+  /accounting/settlements:
+    get:
+      x-tot-maturity: alpha
+      tags: [accounting]
+      operationId: listAccountingSettlements
+      summary: List processor settlement batches
+      x-requiredScope: accounting:read-ledger
+      description: >
+        Requires scope `accounting:read-ledger`. The installed tenant's routed-stage processor
+        settlement batches, oldest recorded first, keyset-paged with 1..200 batches per page
+        (default 50). Every batch satisfies `grossMinor - feeMinor = netMinor`. Batches are
+        append-only, so `updatedSince` selects batches recorded at or after the instant.
+        `nextCursor` is bound to this install, tenant, stage and the exact filters of the request;
+        anything else answers 400 `invalid_cursor`. Carries no customer identity. Response is
+        `cache-control: no-store`.
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+        - name: cursor
+          in: query
+          schema: { type: string, maxLength: 512 }
+        - name: updatedSince
+          in: query
+          schema: { type: string, format: date-time }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        '200':
+          description: One page of settlement batches.
+          headers:
+            tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+            traceparent: { $ref: '#/components/headers/Traceparent' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AccountingSettlementList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
   /inventory:
     get:
       x-tot-maturity: alpha
@@ -558,7 +791,8 @@ paths:
         Requires scope `reports:read`. Aggregate snapshots only. Returns the `sales-velocity`
         report for the install's tenant and the host's routed stage: per sku, units sold over the
         window, unsold (on-hand) units, velocity (units per day) and days of cover. Cancelled,
-        voided and refunded orders are not counted.
+        voided and refunded orders are not counted. `availableReports` lists every report
+        `GET /reports/{reportId}` serves, with the scopes each requires and the formats it offers.
       parameters:
         - $ref: '#/components/parameters/Traceparent'
         - name: windowDays
@@ -580,7 +814,250 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '503': { description: Reports are not configured for this host. }
 
+  /reports/{reportId}:
+    get:
+      x-tot-maturity: alpha
+      tags: [reports]
+      operationId: getReport
+      summary: Read one report as JSON or CSV
+      x-requiredScope: reports:read
+      description: >
+        Requires scope `reports:read` plus the report's domain scope, as `availableReports[].requiredScopes`
+        lists it; a missing scope is 403 `scope_denied`. Reports: `sales-velocity` (no domain
+        scope), `excise-by-state` and `sales-tax-summary` (`accounting:read-ledger`),
+        `compliance-audit-summary` (`orders:read-holds`), `margin-and-refunds-by-sku`
+        (`purchasing:read`) and `attribution-roi` (`attribution:read`). Each is bound to the
+        install's tenant and the host's routed stage, carries money as integer minor units, and
+        returns no customer identity (no email, phone, name, address, birth date or customer hash).
+        The window is half-open `[from, to)`. Sub-ledger reports (`excise-by-state`,
+        `sales-tax-summary`, `attribution-roi`, and the dispute count) select entries by when they
+        occurred; order reports select orders by when they were placed. `attribution-roi` counts
+        only the calling install's recorded commission. `format=csv` returns `text/csv` as an
+        attachment: one header row of the report's columns, CRLF line ends, and any cell starting
+        with `=`, `+`, `-`, `@`, tab or carriage return prefixed with `'`.
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+        - name: reportId
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [sales-velocity, excise-by-state, sales-tax-summary, compliance-audit-summary, margin-and-refunds-by-sku, attribution-roi]
+        - name: from
+          in: query
+          required: false
+          description: Window start (ISO 8601), inclusive. Requires `to`; excludes `windowDays`.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: false
+          description: Window end (ISO 8601), exclusive. After `from` and at most 365 days later.
+          schema: { type: string, format: date-time }
+        - name: windowDays
+          in: query
+          required: false
+          description: Window in days ending now, when `from` and `to` are absent. Integer 1 to 365, default 30.
+          schema: { type: integer, minimum: 1, maximum: 365, default: 30 }
+        - name: format
+          in: query
+          required: false
+          schema: { type: string, enum: [json, csv], default: json }
+      responses:
+        '200':
+          description: The report.
+          headers:
+            tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+            traceparent: { $ref: '#/components/headers/Traceparent' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Report' }
+            text/csv:
+              schema: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
+  /exports:
+    post:
+      x-tot-maturity: alpha
+      tags: [exports]
+      operationId: createExport
+      summary: Start an asynchronous export of one dataset
+      x-requiredScope: exports:create
+      description: >
+        Requires scope `exports:create` plus the dataset's own read scope (its schema's
+        `x-tot-requiredScope`; `attributions` also admits `attribution:write`); a missing dataset
+        scope is 403 `scope_denied`. The `Idempotency-Key` header is REQUIRED: a replay with the
+        same body returns the original 202, a different body is 409 `idempotency_conflict`. The
+        body is closed, and a key naming a destination (URL, callback, bucket) is refused: an
+        export is written only to the platform's bucket, bound to the install's tenant and the
+        host's routed stage. The job is queued and answered 202; completion arrives as
+        `export.completed` or `export.failed` to this install. Per install, at most 5 jobs may
+        be queued or running and 30 created per rolling hour (429 `rate_limited`, `Retry-After:
+        60`). Per tenant and UTC month, a publication-stage tenant on the `included` tier may run
+        10 exports, 250,000 rows and 1 GiB, and on the `bulk-export` add-on 500 exports, 50,000,000
+        rows and 250 GiB (403 `entitlement_required` once used up); preview is metered but not
+        capped. Output is NDJSON or CSV (CSV cells that start with `=`, `+`, `-`, `@`, tab or
+        carriage return are prefixed with `'`), optionally gzip, in parts of at most 50 MB.
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Client-generated key, 1 to 128 visible ASCII characters.
+          schema: { type: string, minLength: 1, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExportJobCreate' }
+      responses:
+        '202':
+          description: Job queued (or the original job on an idempotent replay).
+          headers:
+            tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExportJobAccepted' }
+        '400': { $ref: '#/components/responses/ExportsRefused' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/ExportsRefused' }
+        '409': { $ref: '#/components/responses/ExportsRefused' }
+        '429': { $ref: '#/components/responses/ExportsRefused' }
+        '503': { $ref: '#/components/responses/ExportsRefused' }
+    get:
+      x-tot-maturity: alpha
+      tags: [exports]
+      operationId: listExports
+      summary: List the install's own export jobs, newest first
+      x-requiredScope: exports:read
+      description: >
+        Requires scope `exports:read`. Returns only jobs the calling install created on the
+        host's routed stage, newest first. No job carries a URL or a storage key.
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+        - name: limit
+          in: query
+          required: false
+          description: Page size. Integer 1 to 50, default 50.
+          schema: { type: integer, minimum: 1, maximum: 50, default: 50 }
+      responses:
+        '200':
+          description: The install's export jobs.
+          headers:
+            tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExportJobList' }
+        '400': { $ref: '#/components/responses/ExportsRefused' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/ExportsRefused' }
+
+  /exports/{exportId}:
+    get:
+      x-tot-maturity: alpha
+      tags: [exports]
+      operationId: getExport
+      summary: Read one export job's metadata
+      x-requiredScope: exports:read
+      description: >
+        Requires scope `exports:read`. A job another install, tenant or stage created is 404.
+        Carries row and byte counts, the overall and per-part SHA-256 digests and the incremental
+        watermark; never a URL or a storage key.
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+        - $ref: '#/components/parameters/ExportId'
+      responses:
+        '200':
+          description: The job.
+          headers:
+            tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExportJob' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/ExportsRefused' }
+        '503': { $ref: '#/components/responses/ExportsRefused' }
+
+  /exports/{exportId}/download:
+    get:
+      x-tot-maturity: alpha
+      tags: [exports]
+      operationId: downloadExport
+      summary: Mint a 15-minute download link for one part of a completed export
+      x-requiredScope: exports:read
+      description: >
+        Requires scope `exports:read`. Re-verifies the install before minting: an install no
+        longer active is 403 `install_inactive`, and one that no longer holds the dataset's scope
+        is 403 `scope_denied`. A job another install, tenant or stage created is 404; an expired
+        job is 410 `export_expired`; a job not yet completed is 409 `export_not_ready`. The link
+        is valid for 15 minutes, is never stored, and is the only place an export URL appears.
+        Response is `cache-control: no-store`.
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+        - $ref: '#/components/parameters/ExportId'
+        - name: part
+          in: query
+          required: false
+          description: Zero-based part index, default 0.
+          schema: { type: integer, minimum: 0, maximum: 9999, default: 0 }
+      responses:
+        '200':
+          description: A short-lived download link for the part.
+          headers:
+            tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExportDownload' }
+        '400': { $ref: '#/components/responses/ExportsRefused' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/ExportsRefused' }
+        '404': { $ref: '#/components/responses/ExportsRefused' }
+        '409': { $ref: '#/components/responses/ExportsRefused' }
+        '410': { $ref: '#/components/responses/ExportsRefused' }
+        '503': { $ref: '#/components/responses/ExportsRefused' }
+
   /attribution:
+    get:
+      x-tot-maturity: alpha
+      tags: [attribution]
+      operationId: listAttributions
+      summary: List the install's own attribution records, newest first
+      x-requiredScope: attribution:read
+      description: >
+        Requires scope `attribution:read`. Returns only the records the calling install wrote,
+        newest first, paged by an opaque `cursor`. Records carry no customer identity. Response
+        is `cache-control: no-store`.
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+        - name: limit
+          in: query
+          required: false
+          description: Page size. Integer 1 to 100, default 50.
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: cursor
+          in: query
+          required: false
+          description: The `nextCursor` of the previous page.
+          schema: { type: string }
+      responses:
+        '200':
+          description: One page of attribution records.
+          headers:
+            tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+            traceparent: { $ref: '#/components/headers/Traceparent' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AttributionList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
     post:
       x-tot-maturity: alpha
       tags: [attribution]
@@ -592,9 +1069,10 @@ paths:
         REQUIRED. A replay reusing a key with a DIFFERENT request body (body hash
         mismatch) is rejected with 409. Writes only into the app's own attribution
         namespace — it cannot alter orders, price, tax, or checkout. The referenced
-        `orderId` MUST belong to the calling tenant/install; an order that is not owned by
-        this tenant is rejected with 403 (mirroring the cross-tenant read rule), so D3
-        inherits tenant-ownership of the referenced order as an enforced AC.
+        `orderId` MUST belong to the calling tenant and the host's routed stage; another
+        tenant's or stage's order is rejected with 403. A new record emits
+        `attribution.finalized` to the writing install when it is subscribed; a replay emits
+        nothing.
       parameters:
         - $ref: '#/components/parameters/Traceparent'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -623,6 +1101,66 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '422': { $ref: '#/components/responses/Unprocessable' }
+
+  /attribution/codes/{code}/suspend:
+    post:
+      x-tot-maturity: alpha
+      tags: [attribution]
+      operationId: suspendAttributionCode
+      summary: Suspend a promotional code from new carts (idempotent, suspend-only)
+      x-requiredScope: attribution:manage-codes
+      description: >
+        Requires scope `attribution:manage-codes`. Suspends a promotional code in the install's
+        tenant and the host's routed stage for one closed compliance reason. A suspended code is
+        dropped from every new cart in that stage; carts already holding it, orders, prices,
+        discounts and commissions already recorded are unchanged. A preview suspension never
+        affects publication checkout. Each new suspension writes one append-only compliance audit
+        row and appears to the store owner in /admin. `Idempotency-Key` is REQUIRED and bound to
+        the code and body: a same-key, same-body retry returns 200 with the original suspension;
+        a same-key retry with a different code or body answers 409 `idempotency_conflict`. A code
+        already suspended answers 200 with the standing suspension and writes nothing. No route
+        creates, modifies or re-enables a code; only the store owner lifts a suspension.
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - name: code
+          in: path
+          required: true
+          description: The promotional code, matched case-insensitively.
+          schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AttributionCodeSuspend' }
+      responses:
+        '200':
+          description: The code was already suspended, or this is the replay under the same key.
+          headers:
+            tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+            traceparent: { $ref: '#/components/headers/Traceparent' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AttributionCodeSuspension' }
+        '201':
+          description: The code is suspended.
+          headers:
+            tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+            traceparent: { $ref: '#/components/headers/Traceparent' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AttributionCodeSuspension' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: '`idempotency_conflict` (Idempotency-Key reused with a different code or body).'
+          headers:
+            tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /webhooks/deliveries:
     get:
@@ -873,6 +1411,131 @@ paths:
         '404': { $ref: '#/components/responses/FulfillmentRefused' }
         '409': { $ref: '#/components/responses/FulfillmentRefused' }
         '503': { $ref: '#/components/responses/FulfillmentRefused' }
+
+  /customers/{customerHash}/consent:
+    get:
+      x-tot-maturity: alpha
+      tags: [customers]
+      operationId: readCustomerMarketingConsent
+      summary: Read one customer's marketing consent state per channel
+      x-requiredScope: customers:read-minimal
+      description: >
+        Requires scope `customers:read-minimal`. Answers the customer's email and SMS marketing
+        consent state on the routed stage, by the calling install's `customerHash`. Carries no
+        contact value. A hash that names no customer of this tenant and stage for this install
+        answers 404 `not_found`; a tenant, tenantId or stage query parameter answers 403
+        `denied`. Response is `cache-control: no-store`.
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+        - $ref: '#/components/parameters/CustomerHash'
+      responses:
+        '200':
+          description: The customer's marketing consent state.
+          headers:
+            tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CustomerMarketingConsent' }
+        '401': { $ref: '#/components/responses/CustomerRefused' }
+        '403': { $ref: '#/components/responses/CustomerRefused' }
+        '404': { $ref: '#/components/responses/CustomerRefused' }
+        '409': { $ref: '#/components/responses/CustomerRefused' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/CustomerRefused' }
+
+  /customers/{customerHash}/marketing-contact:
+    get:
+      x-tot-maturity: alpha
+      tags: [customers]
+      operationId: readCustomerMarketingContact
+      summary: Pull one opted-in customer's marketing contact (owner-consented, audited)
+      x-requiredScope: customers:read-marketing-contact
+      description: >
+        Requires scope `customers:read-marketing-contact` in both the install grant and the
+        token, and a live owner consent for (install, tenant, stage, purpose
+        `marketing-communications`); a `fulfillment-shipping` consent never satisfies it.
+        Pull-only: one opaque hash in the path, no body, no list or search, and no webhook
+        ever carries a contact value. Admission is one guarded insert into the append-only app
+        contact-access audit (install active with the scope, live consent, fewer than 300
+        admitted marketing reads for this install in the last hour); nothing is resolved or
+        decrypted before that row commits. The customer must hold an active opt-in on at least
+        one channel, else 403 `customer_not_opted_in`. Only an opted-in channel is decrypted
+        and returned: `email` only while `emailConsent` is `subscribed`, `phoneE164` only while
+        `smsConsent` is `subscribed`. Carries no date of birth, identity document or address.
+        Success and every refusal carry `cache-control: no-store`; error bodies never carry a
+        contact value.
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+        - $ref: '#/components/parameters/CustomerHash'
+      responses:
+        '200':
+          description: The customer's opted-in marketing contact.
+          headers:
+            tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MarketingContact' }
+        '401': { $ref: '#/components/responses/CustomerRefused' }
+        '403': { $ref: '#/components/responses/CustomerRefused' }
+        '404': { $ref: '#/components/responses/CustomerRefused' }
+        '409': { $ref: '#/components/responses/CustomerRefused' }
+        '429':
+          description: >
+            `quota_exceeded`: this install has used its 300 admitted marketing reads in the last
+            hour. `Retry-After` is the whole seconds until the oldest counted read leaves the
+            window. Nothing is read or decrypted, and the refusal adds no audit row. The
+            per-token request limit shared by every v1 route answers 429 `rate_limited`
+            before admission.
+          headers:
+            tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+            Retry-After: { schema: { type: integer, minimum: 1 }, description: Seconds until a read is admitted again. }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CustomerRefusal' }
+        '503': { $ref: '#/components/responses/CustomerRefused' }
+
+  /customers/{customerHash}/marketing-opt-out:
+    post:
+      x-tot-maturity: alpha
+      tags: [customers]
+      operationId: writeCustomerMarketingOptOut
+      summary: Revoke one customer's marketing consent on a channel (revoke-only, idempotent)
+      x-requiredScope: customers:write-marketing-consent
+      description: >
+        Requires scope `customers:write-marketing-consent`. Revokes the customer's active
+        marketing consent on `email`, `sms` or `all` channels; it can never subscribe or
+        re-subscribe a customer, and a body outside the closed schema answers 400 `malformed`.
+        `Idempotency-Key` is REQUIRED and bound to the hash and canonical body: a same-key,
+        same-body retry returns the original response; a same-key retry with a different body
+        or hash answers 409 `idempotency_conflict`. Revoking a channel that holds no active
+        consent is a no-op that answers the current state. When a channel is revoked, every
+        active install on the tenant and stage holding `customers:read-minimal` and subscribed
+        to `customer.marketing_consent.updated` receives one event carrying its own
+        `customerHash`. Response is `cache-control: no-store`.
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CustomerHash'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MarketingOptOutWrite' }
+      responses:
+        '200':
+          description: The customer's consent state after the revocation, or the replay under the same key.
+          headers:
+            tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CustomerMarketingConsent' }
+        '400': { $ref: '#/components/responses/CustomerRefused' }
+        '401': { $ref: '#/components/responses/CustomerRefused' }
+        '403': { $ref: '#/components/responses/CustomerRefused' }
+        '404': { $ref: '#/components/responses/CustomerRefused' }
+        '409': { $ref: '#/components/responses/CustomerRefused' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/CustomerRefused' }
 
   /inventory/locations:
     get:
@@ -2038,6 +2701,22 @@ paths:
         `release`, `hold`, `cancel`) against an isolated per-install preview location
         (`smoke:<installId>`) without disturbing the default wildcard preview processor and
         returns a step-by-step receipt (`smoke.steps[]`). `GET /orders` returns synthetic orders on preview hosts.
+        The Bucket 3 archetype fixtures write only the tenant's preview stage and act only on
+        orders they sold. They use synthetic rates, not any jurisdiction's law. `sale` writes one balanced
+        sub-ledger sale: excise is 15% of net merchandise, and sales tax is 6% of net merchandise
+        plus excise (`in-sales-tax-base`) or of net merchandise alone (`excluded-from-sales-tax-base`),
+        so two sales in two regions exercise multi-state excise. An `attributionContext` binds a
+        first-party click and finalizes attribution (`attribution.finalized`). `refund` writes a
+        partial refund of half of net merchandise and of each tax line with disposition
+        `quarantined`, which records no inventory movement (`order.refunded`). `dispute` opens a
+        full-amount dispute or, after one, records it `won` (`order.disputed`). `settlement`
+        writes one processor batch over synthetic orders with a 2.9% + 30-cent per-order processing
+        fee and a 10% rolling-reserve holdback; the batch's `feeMinor` is everything withheld, so
+        `grossMinor - feeMinor = netMinor` (`settlement.recorded`). `abandon-checkout` emits
+        `checkout.abandoned` once per synthetic checkout id. `consent-update` grants or revokes a
+        synthetic shopper's marketing opt-in on one channel and announces
+        `customer.marketing_consent.updated`; a revoked opt-in is never re-granted (409
+        `consent_already_revoked`), and no contact value is stored for the shopper.
       parameters:
         - $ref: '#/components/parameters/CallerCapability'
       requestBody:
@@ -2047,12 +2726,12 @@ paths:
             schema: { $ref: '#/components/schemas/AdminTestOrderRequest' }
       responses:
         '200':
-          description: '`bind`, `release`, `hold`, `cancel`, or `smoke` completed.'
+          description: '`bind`, `release`, `hold`, `cancel`, `smoke`, `abandon-checkout`, or `consent-update` completed.'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AdminTestOrderResult' }
         '201':
-          description: '`create` wrote one synthetic preview order.'
+          description: '`create` wrote one synthetic preview order, or `sale`, `refund`, `dispute`, or `settlement` wrote one synthetic sub-ledger record.'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AdminTestOrderResult' }
@@ -2145,12 +2824,24 @@ components:
       required: true
       description: Opaque platform order id, as carried by `fulfillment.assignment.*` and the reconciliation read.
       schema: { type: string, minLength: 1, maxLength: 128 }
+    CustomerHash:
+      name: customerHash
+      in: path
+      required: true
+      description: The calling install's opaque customer hash, as carried by `Order.customerHash` and `customer.marketing_consent.updated`.
+      schema: { type: string, pattern: '^[0-9a-f]{64}$' }
     AssignmentId:
       name: assignmentId
       in: path
       required: true
       description: Opaque assignment id, as carried by `fulfillment.assignment.*` and the reconciliation read.
       schema: { type: string, minLength: 1, maxLength: 128 }
+    ExportId:
+      name: exportId
+      in: path
+      required: true
+      description: The export job id returned by `POST /exports` and carried by `export.*` events.
+      schema: { type: string, pattern: '^exp_[A-Za-z0-9]{24}$' }
     CallerCapability:
       name: X-Tot-Caller-Capability
       in: header
@@ -2211,9 +2902,13 @@ components:
         `test_install_required`; 404 `not_found` (an install of another tenant is
         indistinguishable from a missing one), or on `test-orders` `install_not_found` or
         `order_not_found`; 409 `already_installed` or `invalid_state`, or on `test-orders`
-        `install_not_processor` with `reasons`;
+        `install_not_processor` with `reasons`, `already_recorded`, `dispute_not_opened`,
+        `nothing_to_settle`, or `consent_already_revoked`;
         400 `invalid_caller_capability` or an invalid request, including
-        `invalid_location_id`, `invalid_lines`, or `invalid_region` on `test-orders`;
+        `invalid_location_id`, `invalid_lines`, `invalid_region`, `invalid_excise_base`,
+        `invalid_attribution_context`, `invalid_disposition`, `invalid_dispute_status`,
+        `invalid_order_ids`, `invalid_checkout_id`, `invalid_channel`, `invalid_consent_state`, or
+        `invalid_shopper_ref` on `test-orders`;
         503 `unavailable` or `vault_unavailable` on `test-orders`.
       content:
         application/json:
@@ -2274,6 +2969,17 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/FulfillmentRefusal' }
 
+    CustomerRefused:
+      description: >
+        A refusal from a `/customers/*` route. The status and `code` pairs are listed on
+        `CustomerRefusal.code`. Always `cache-control: no-store`; never carries a contact value
+        or detail that distinguishes another tenant's or install's customer.
+      headers:
+        tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/CustomerRefusal' }
+
     InventoryRefused:
       description: >
         A refusal from an `/inventory/*` route. Status and `code` pairs are listed on
@@ -2306,6 +3012,16 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/OrderHoldsRefusal' }
+
+    ExportsRefused:
+      description: >
+        A refusal from an `/exports*` route. Status and `code` pairs are listed on
+        `ExportRefusal.code`. Never carries a URL, a storage key or another install's job.
+      headers:
+        tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ExportRefusal' }
 
   schemas:
     Error:
@@ -2351,6 +3067,14 @@ components:
               - widgets:launch
               - fulfillment:process
               - orders:read-recipient
+              - accounting:read-ledger
+              - accounting:write-ref
+              - attribution:manage-codes
+              - attribution:read
+              - customers:read-marketing-contact
+              - customers:write-marketing-consent
+              - exports:create
+              - exports:read
         widgetPlacements:
           type: array
           items:
@@ -2404,7 +3128,7 @@ components:
       type: object
       description: Minimized public catalog product (subset of the storefront CatalogProduct).
       additionalProperties: false
-      required: [id, handle, title, status, priceRange]
+      required: [id, handle, title, status, priceRange, regulatedCategory, ageThreshold, restrictedStates, inStock]
       properties:
         id: { type: string }
         handle: { type: string }
@@ -2424,6 +3148,34 @@ components:
             max: { type: number }
             currency: { type: string, description: ISO 4217. }
         updatedAt: { type: string, format: date-time }
+        regulatedCategory:
+          type: [string, 'null']
+          enum: [ends, e-liquid, other-nicotine, accessory, none, null]
+          description: >
+            The product's regulated category as the store's compliance profile classifies it
+            (`ends` electronic nicotine delivery system, `e-liquid`, `other-nicotine`,
+            `accessory`, or `none` for a product that is not regulated). `null` when the
+            store has recorded no classification for the product; it is never a guess.
+        ageThreshold:
+          type: [integer, 'null']
+          minimum: 1
+          description: >
+            Minimum purchase age, in years, that checkout verification enforces for this
+            product (for example 21). `null` when the product is not regulated or the store
+            enforces no age verification.
+        restrictedStates:
+          type: array
+          description: >
+            Two-letter US state codes this product cannot be shipped to, sorted and
+            deduplicated: the product's own no-ship list plus the store-wide no-ship states that
+            apply to regulated products. Empty when none are recorded. Destination-dependent
+            rules (flavor bans, per-product ship-to allowlists) are not listed.
+          items: { type: string, pattern: '^[A-Z]{2}$' }
+        inStock:
+          type: boolean
+          description: >
+            True when at least one variant is available, as the catalog records it. Per-sku
+            quantities and ledger readings are on `GET /inventory`.
 
     OrderList:
       type: object
@@ -2570,6 +3322,19 @@ components:
               lineTotal: { type: number }
         createdAt: { type: string, format: date-time }
         fulfilledAt: { type: string, format: date-time }
+        shippingStateCode:
+          type: string
+          pattern: '^[A-Z0-9]{1,3}$'
+          description: >
+            The ship-to region's ISO 3166-2 subdivision code (the part after the country, e.g.
+            `TX`). Absent when the order records no ship-to region. Never a street, city or
+            postal code.
+        verifiedAdultAttested:
+          type: boolean
+          description: >
+            True only when the order's age verification evidence is fresh at checkout. False
+            when verification was not required, not computed, stale or absent. Carries no date
+            of birth or identity document.
         invoice:
           type: object
           description: >
@@ -2621,6 +3386,167 @@ components:
         externalAccountingRef:
           type: string
           pattern: '^[A-Za-z0-9._:-]{1,128}$'
+
+    AccountingAmountLine:
+      type: object
+      additionalProperties: false
+      required: [code, amountMinor]
+      properties:
+        code: { type: string, description: Fee code or tax jurisdiction code. }
+        amountMinor: { type: integer, description: Signed with the entry. }
+
+    AccountingEntry:
+      type: object
+      additionalProperties: false
+      required:
+        - entryId
+        - entryKind
+        - orderId
+        - currency
+        - netMerchandiseMinor
+        - shippingMinor
+        - complianceFeesMinor
+        - salesTaxMinor
+        - exciseTaxMinor
+        - totalMinor
+        - complianceFees
+        - salesTaxLines
+        - exciseTaxLines
+        - balancingCheckPassed
+        - occurredAt
+        - recordedAt
+        - postedStatus
+        - externalAccountingRef
+        - targetSystem
+      properties:
+        entryId: { type: string }
+        entryKind:
+          type: string
+          enum: [sale, refund, dispute, dispute_reversal]
+          description: A refund or an opened dispute is a contra entry whose amounts are negative.
+        orderId: { type: string }
+        refundId: { type: string, description: Present on a refund entry. }
+        disputeId: { type: string, description: Present on a dispute or dispute reversal entry. }
+        currency: { type: string, pattern: '^[A-Z]{3}$' }
+        netMerchandiseMinor: { type: integer }
+        shippingMinor: { type: integer }
+        complianceFeesMinor: { type: integer }
+        salesTaxMinor: { type: integer }
+        exciseTaxMinor: { type: integer }
+        totalMinor: { type: integer }
+        complianceFees:
+          type: array
+          items: { $ref: '#/components/schemas/AccountingAmountLine' }
+        salesTaxLines:
+          type: array
+          items: { $ref: '#/components/schemas/AccountingAmountLine' }
+        exciseTaxLines:
+          type: array
+          items: { $ref: '#/components/schemas/AccountingAmountLine' }
+        balancingCheckPassed: { type: boolean }
+        occurredAt: { type: string, format: date-time }
+        recordedAt: { type: string, format: date-time }
+        postedStatus: { type: string, enum: [posted, unposted] }
+        externalAccountingRef:
+          type: [string, 'null']
+          description: The external GL document reference recorded on the entry, or null.
+        targetSystem:
+          type: [string, 'null']
+          enum: [qbo, xero, netsuite, other, null]
+
+    OrderFinancialBreakdown:
+      type: object
+      additionalProperties: false
+      required:
+        - orderId
+        - currency
+        - netMerchandiseMinor
+        - shippingMinor
+        - complianceFeesMinor
+        - salesTaxMinor
+        - exciseTaxMinor
+        - totalMinor
+        - refundedMinor
+        - balancingCheckPassed
+        - entries
+      properties:
+        orderId: { type: string }
+        currency: { type: [string, 'null'], pattern: '^[A-Z]{3}$' }
+        netMerchandiseMinor: { type: [integer, 'null'] }
+        shippingMinor: { type: [integer, 'null'] }
+        complianceFeesMinor: { type: [integer, 'null'] }
+        salesTaxMinor: { type: [integer, 'null'] }
+        exciseTaxMinor: { type: [integer, 'null'] }
+        totalMinor: { type: [integer, 'null'] }
+        refundedMinor: { type: [integer, 'null'], minimum: 0 }
+        balancingCheckPassed: { type: boolean, description: True when every entry balances to the cent. }
+        entries:
+          type: array
+          items: { $ref: '#/components/schemas/AccountingEntry' }
+
+    AccountingFeedPage:
+      type: object
+      additionalProperties: false
+      required: [limit, nextCursor]
+      properties:
+        limit: { type: integer, minimum: 1, maximum: 200 }
+        nextCursor: { type: [string, 'null'] }
+
+    AccountingEntryList:
+      type: object
+      additionalProperties: false
+      required: [entries, page]
+      properties:
+        entries:
+          type: array
+          items: { $ref: '#/components/schemas/AccountingEntry' }
+        page: { $ref: '#/components/schemas/AccountingFeedPage' }
+
+    AccountingSettlement:
+      type: object
+      additionalProperties: false
+      required: [settlementId, currency, grossMinor, feeMinor, netMinor, entryCount, settledAt, updatedAt]
+      properties:
+        settlementId: { type: string, minLength: 1, maxLength: 256 }
+        currency: { type: string, pattern: '^[A-Z]{3}$' }
+        grossMinor: { type: integer }
+        feeMinor: { type: integer, minimum: 0 }
+        netMinor: { type: integer }
+        entryCount: { type: integer, minimum: 0 }
+        settledAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    AccountingSettlementList:
+      type: object
+      additionalProperties: false
+      required: [settlements, page]
+      properties:
+        settlements:
+          type: array
+          items: { $ref: '#/components/schemas/AccountingSettlement' }
+        page: { $ref: '#/components/schemas/AccountingFeedPage' }
+
+    AccountingExternalRefWrite:
+      type: object
+      additionalProperties: false
+      required: [externalAccountingRef, targetSystem]
+      properties:
+        externalAccountingRef:
+          type: string
+          pattern: '^[A-Za-z0-9._:-]{1,128}$'
+        targetSystem: { type: string, enum: [qbo, xero, netsuite, other] }
+
+    AccountingExternalRefReceipt:
+      type: object
+      additionalProperties: false
+      required: [entryId, externalAccountingRef, targetSystem, recordedAt]
+      properties:
+        entryId: { type: string }
+        externalAccountingRef:
+          type: string
+          pattern: '^[A-Za-z0-9._:-]{1,128}$'
+        targetSystem: { type: string, enum: [qbo, xero, netsuite, other] }
+        recordedAt: { type: string, format: date-time }
 
     InventoryList:
       type: object
@@ -2740,8 +3666,25 @@ components:
     ReportList:
       type: object
       additionalProperties: false
-      required: [reports]
+      required: [reports, availableReports]
       properties:
+        availableReports:
+          type: array
+          description: Every report `GET /reports/{reportId}` serves.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, title, requiredScopes, formats]
+            properties:
+              id: { type: string }
+              title: { type: string }
+              requiredScopes:
+                type: array
+                description: '`reports:read`, plus the report''s domain scope when it has one.'
+                items: { type: string }
+              formats:
+                type: array
+                items: { type: string, enum: [json, csv] }
         reports:
           type: array
           items:
@@ -2778,6 +3721,170 @@ components:
                     daysOfCover:
                       type: [number, 'null']
                       description: unsoldUnits divided by velocityPerDay; null when nothing sold in the window.
+
+    Report:
+      type: object
+      description: >
+        One report. `sales-velocity` carries `skus` (the `ReportList` row shape);
+        `compliance-audit-summary` carries `summary`; every other report carries `rows`, whose
+        keys are its CSV columns. Money is integer minor units. Fields with no recorded source yet
+        read a fixed value: `excise-by-state` `calculationBasis` is `unspecified`;
+        `compliance-audit-summary` `stepUpCount` is 0 and `restrictedStateBlocksByState` is empty;
+        `margin-and-refunds-by-sku` `quarantinedUnits` is 0, and a sku with no supplier cost at or
+        before the window end counts 0 cost. `sales-tax-summary` `taxableBaseMinor` sums the net
+        merchandise of the entries carrying the jurisdiction, an estimate.
+      additionalProperties: false
+      required: [id, title, generatedAt, format, window]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        generatedAt: { type: string, format: date-time }
+        format: { type: string, enum: [json] }
+        window:
+          type: object
+          additionalProperties: false
+          required: [days, from, to]
+          properties:
+            days: { type: number, exclusiveMinimum: 0, maximum: 365 }
+            from: { type: string, format: date-time }
+            to: { type: string, format: date-time }
+        skus:
+          type: array
+          items: { type: object }
+        summary:
+          type: object
+          additionalProperties: false
+          required: [totalOrders, verifiedAdultCount, stepUpCount, holdsByReason, restrictedStateBlocksByState, pactEligibleShipments, adultSignatureConfirmedCount, disputeCount, disputeRateBps]
+          properties:
+            totalOrders: { type: integer, minimum: 0 }
+            verifiedAdultCount: { type: integer, minimum: 0 }
+            stepUpCount: { type: integer, minimum: 0 }
+            holdsByReason:
+              type: object
+              additionalProperties: { type: integer, minimum: 0 }
+            restrictedStateBlocksByState:
+              type: object
+              additionalProperties: { type: integer, minimum: 0 }
+            pactEligibleShipments: { type: integer, minimum: 0 }
+            adultSignatureConfirmedCount: { type: integer, minimum: 0 }
+            disputeCount: { type: integer, minimum: 0 }
+            disputeRateBps: { type: integer, minimum: 0 }
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: { type: [string, integer, number, 'null'] }
+
+    ExportDataset:
+      type: string
+      description: A dataset declared in export-schemas/; each row is closed to that schema.
+      enum:
+        - orders_financial
+        - order_lines
+        - refunds
+        - settlements
+        - catalog_products
+        - inventory_movements
+        - stocktakes
+        - purchase_orders
+        - attributions
+        - compliance_audit_events
+
+    ExportJobCreate:
+      type: object
+      additionalProperties: false
+      required: [dataset, format]
+      description: >
+        Closed. The window bounds rows by the dataset's time column, half-open `[from, to)`;
+        `updatedSince` selects rows changed at or after the instant, for incremental pulls from a
+        previous job's `watermarkMaxUpdatedAt`.
+      properties:
+        dataset: { $ref: '#/components/schemas/ExportDataset' }
+        format: { type: string, enum: [ndjson, csv] }
+        compression: { type: string, enum: [gzip, none], default: none }
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time, description: Must be after `from`. }
+        updatedSince: { type: string, format: date-time }
+
+    ExportJobAccepted:
+      type: object
+      additionalProperties: false
+      required: [exportId, dataset, format, status, schemaVersion, createdAt]
+      properties:
+        exportId: { type: string, pattern: '^exp_[A-Za-z0-9]{24}$' }
+        dataset: { $ref: '#/components/schemas/ExportDataset' }
+        format: { type: string, enum: [ndjson, csv] }
+        status: { type: string, enum: [queued] }
+        schemaVersion: { type: string, enum: ['1'] }
+        createdAt: { type: string, format: date-time }
+
+    ExportJob:
+      type: object
+      additionalProperties: false
+      description: Job metadata. Never carries a URL or a storage key.
+      required: [exportId, dataset, format, compression, status, schemaVersion, createdAt, parts]
+      properties:
+        exportId: { type: string, pattern: '^exp_[A-Za-z0-9]{24}$' }
+        dataset: { $ref: '#/components/schemas/ExportDataset' }
+        format: { type: string, enum: [ndjson, csv] }
+        compression: { type: string, enum: [gzip, none] }
+        status: { type: string, enum: [queued, running, completed, failed, expired] }
+        schemaVersion: { type: string, enum: ['1'] }
+        from: { type: [string, 'null'], format: date-time }
+        to: { type: [string, 'null'], format: date-time }
+        updatedSince: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+        startedAt: { type: [string, 'null'], format: date-time }
+        completedAt: { type: [string, 'null'], format: date-time }
+        expiresAt: { type: [string, 'null'], format: date-time, description: 24 hours after completion. }
+        rowCount: { type: [integer, 'null'], minimum: 0 }
+        byteSize: { type: [integer, 'null'], minimum: 0 }
+        sha256Digest: { type: [string, 'null'], pattern: '^[a-f0-9]{64}$', description: SHA-256 over every part's bytes in order. }
+        watermarkMaxUpdatedAt: { type: [string, 'null'], format: date-time, description: The greatest row updatedAt in the export. }
+        errorCode: { type: [string, 'null'], enum: [timeout, source_unavailable, row_limit_exceeded, null] }
+        parts:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [part, byteSize, sha256Digest]
+            properties:
+              part: { type: integer, minimum: 0 }
+              byteSize: { type: integer, minimum: 0, maximum: 52428800 }
+              sha256Digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+
+    ExportJobList:
+      type: object
+      additionalProperties: false
+      required: [exports]
+      properties:
+        exports:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/ExportJob' }
+
+    ExportDownload:
+      type: object
+      additionalProperties: false
+      required: [url, expiresAt, sha256Digest]
+      properties:
+        url: { type: string, format: uri, description: Presigned GET for the part, valid for 15 minutes. }
+        expiresAt: { type: string, format: date-time }
+        sha256Digest: { type: string, pattern: '^[a-f0-9]{64}$', description: SHA-256 of the part's bytes. }
+
+    ExportRefusal:
+      type: object
+      additionalProperties: false
+      required: [code, error]
+      properties:
+        code:
+          type: string
+          description: >
+            400 `bad_request`; 403 `scope_denied`, `entitlement_required` or `install_inactive`;
+            404 `not_found`; 409 `idempotency_conflict` or `export_not_ready`; 410
+            `export_expired`; 429 `rate_limited`; 503 `unconfigured`.
+          enum: [bad_request, scope_denied, entitlement_required, install_inactive, not_found, idempotency_conflict, export_not_ready, export_expired, rate_limited, unconfigured]
+        error: { type: string }
 
     AttributionWrite:
       type: object
@@ -2825,6 +3932,174 @@ components:
             amount: { type: number }
             currency: { type: string }
         recordedAt: { type: string, format: date-time }
+
+    MarketingConsentState:
+      type: string
+      enum: [subscribed, unsubscribed, none]
+      description: >
+        `subscribed`: an active opt-in on the channel. `unsubscribed`: the channel's opt-in was
+        revoked. `none`: the customer never opted in on the channel.
+
+    CustomerMarketingConsent:
+      type: object
+      additionalProperties: false
+      required: [customerHash, emailConsent, smsConsent]
+      properties:
+        customerHash: { type: string, pattern: '^[0-9a-f]{64}$' }
+        emailConsent: { $ref: '#/components/schemas/MarketingConsentState' }
+        smsConsent: { $ref: '#/components/schemas/MarketingConsentState' }
+        updatedAt:
+          type: string
+          format: date-time
+          description: >
+            When the platform recorded the latest opt-in or revocation on either channel; absent
+            when neither channel was ever opted in. A revocation is stamped with the platform's
+            time, never the app-supplied `occurredAt`.
+
+    MarketingContact:
+      type: object
+      additionalProperties: false
+      description: >
+        One opted-in customer's marketing contact. Closed: no date of birth, identity document,
+        name or address, and a channel's contact value is present only while that channel is
+        `subscribed` and a verified value is on record.
+      required: [customerHash, emailConsent, smsConsent]
+      properties:
+        customerHash: { type: string, pattern: '^[0-9a-f]{64}$' }
+        email: { type: string, format: email, description: Present only while `emailConsent` is `subscribed`. }
+        phoneE164: { type: string, pattern: '^\+[1-9][0-9]{6,14}$', description: Present only while `smsConsent` is `subscribed`. }
+        emailConsent: { $ref: '#/components/schemas/MarketingConsentState' }
+        smsConsent: { $ref: '#/components/schemas/MarketingConsentState' }
+        emailOptInAt: { type: string, format: date-time, description: When the active email opt-in was granted. }
+        smsOptInAt: { type: string, format: date-time, description: When the active SMS opt-in was granted. }
+
+    MarketingOptOutWrite:
+      type: object
+      additionalProperties: false
+      required: [channel, reason, occurredAt]
+      properties:
+        channel: { type: string, enum: [email, sms, all] }
+        reason: { type: string, enum: [unsubscribe, hard_bounce, spam_complaint, carrier_stop] }
+        occurredAt: { type: string, format: date-time, description: When the opt-out happened at the app's provider. Validated and bound into the idempotency key's canonical body; the revocation itself is stamped with the platform's time. }
+
+    CustomerRefusal:
+      type: object
+      additionalProperties: false
+      required: [code, error]
+      properties:
+        code:
+          type: string
+          description: >
+            Stable refusal code; the only field a client branches on. Every /customers/* route:
+            401 invalid_token (missing, invalid or expired token, another tenant's install, a
+            suspended or uninstalled install; byte-identical, no detail); 403 scope_denied; 403
+            stage_mismatch; 403 denied (a tenant, tenantId or stage query parameter); 404
+            not_found (a hash that names no customer of this tenant and stage for the calling
+            install); 409 stage-unknown (unresolvable routed stage); 503 unconfigured or
+            unavailable. Marketing contact also: 403 consent_required (no live owner consent for
+            this install, stage and purpose `marketing-communications`); 403
+            customer_not_opted_in (no channel holds an active opt-in); 429 quota_exceeded. Opt-out
+            also: 400 malformed (body outside the closed schema, or a missing or malformed
+            Idempotency-Key); 409 idempotency_conflict.
+        error: { type: string }
+
+    AttributionList:
+      type: object
+      additionalProperties: false
+      required: [attributions]
+      properties:
+        attributions:
+          type: array
+          items: { $ref: '#/components/schemas/AttributionRecord' }
+        nextCursor:
+          type: string
+          description: Present when another page follows; pass it back as `cursor`.
+
+    OrderAttributionContext:
+      type: object
+      additionalProperties: false
+      required:
+        - orderId
+        - status
+        - currency
+        - customerHash
+        - isFirstOrderForInstall
+        - commissionableSubtotalMinor
+        - excludedExciseMinor
+        - excludedSalesTaxMinor
+        - excludedShippingAndFeesMinor
+        - lineItems
+        - click
+        - paidAt
+      properties:
+        orderId: { type: string }
+        status: { type: string, enum: [paid, cancelled, refunded] }
+        currency: { type: string }
+        customerHash:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: The calling install's own opaque customer digest; differs per install.
+        isFirstOrderForInstall:
+          type: boolean
+          description: True when no earlier order of the same customer exists in this tenant and stage.
+        commissionableSubtotalMinor:
+          type: integer
+          minimum: 0
+          description: Net merchandise in integer minor units, excluding excise, sales tax, shipping and compliance fees.
+        excludedExciseMinor: { type: integer, minimum: 0 }
+        excludedSalesTaxMinor: { type: integer, minimum: 0 }
+        excludedShippingAndFeesMinor: { type: integer, minimum: 0 }
+        lineItems:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [sku, quantity, commissionableLineMinor]
+            properties:
+              sku: { type: string }
+              handle: { type: string }
+              quantity: { type: integer, minimum: 0 }
+              commissionableLineMinor: { type: integer, minimum: 0 }
+        click:
+          type: [object, 'null']
+          additionalProperties: false
+          required: [clickId, affiliateRef, sub1, sub2]
+          properties:
+            clickId: { type: [string, 'null'] }
+            affiliateRef: { type: [string, 'null'] }
+            sub1: { type: [string, 'null'] }
+            sub2: { type: [string, 'null'] }
+        paidAt: { type: string, format: date-time }
+
+    AttributionCodeSuspend:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          enum: [fda_claim_violation, youth_targeting, missing_warning, fraud_suspected, partner_terminated]
+        evidenceUrl:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: An https URL; shown to the store owner only.
+        note:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Shown to the store owner only.
+
+    AttributionCodeSuspension:
+      type: object
+      additionalProperties: false
+      required: [code, reason, suspendedAt]
+      properties:
+        code: { type: string }
+        reason:
+          type: string
+          enum: [fda_claim_violation, youth_targeting, missing_warning, fraud_suspected, partner_terminated]
+        suspendedAt: { type: string, format: date-time }
 
     FulfillmentRefusal:
       type: object
@@ -3135,10 +4410,16 @@ components:
             - order.partially_fulfilled
             - order.cancelled
             - order.updated
+            - order.refunded
+            - order.disputed
             - order.invoiced
             - invoice.settled
+            - settlement.recorded
             - customer.marketing_consent.updated
             - attribution.finalized
+            - checkout.abandoned
+            - export.completed
+            - export.failed
             - fulfillment.assignment.created
             - fulfillment.assignment.updated
             - fulfillment.label.voided
@@ -3230,7 +4511,11 @@ components:
             tenant_mismatch, test_install_required, install_not_found, order_not_found,
             install_not_processor, unavailable, vault_unavailable, invalid_json,
             invalid_action, install_id_required, invalid_install_id, order_id_required, invalid_location_id,
-            invalid_lines, invalid_region, invalid_jwks or candidate_pending.
+            invalid_lines, invalid_region, invalid_excise_base, invalid_attribution_context,
+            invalid_disposition, invalid_dispute_status, invalid_order_ids, invalid_checkout_id,
+            invalid_channel, invalid_consent_state, invalid_shopper_ref, already_recorded,
+            dispute_not_opened, nothing_to_settle, consent_already_revoked, invalid_jwks or
+            candidate_pending.
         denials:
           type: array
           items: { type: string }
@@ -3518,7 +4803,10 @@ components:
         consentGranted: { type: boolean }
 
     AdminTestOrderRequest:
-      description: One of the `bind`, `create`, `release`, `hold`, `cancel`, or `smoke` actions.
+      description: >
+        One of the `bind`, `create`, `release`, `hold`, `cancel`, or `smoke` fulfillment actions, or
+        the `sale`, `refund`, `dispute`, `settlement`, `abandon-checkout`, or `consent-update`
+        Bucket 3 archetype fixtures.
       oneOf:
         - $ref: '#/components/schemas/AdminTestOrderBind'
         - $ref: '#/components/schemas/AdminTestOrderCreate'
@@ -3526,6 +4814,12 @@ components:
         - $ref: '#/components/schemas/AdminTestOrderHold'
         - $ref: '#/components/schemas/AdminTestOrderCancel'
         - $ref: '#/components/schemas/AdminTestOrderSmoke'
+        - $ref: '#/components/schemas/AdminTestOrderSale'
+        - $ref: '#/components/schemas/AdminTestOrderRefund'
+        - $ref: '#/components/schemas/AdminTestOrderDispute'
+        - $ref: '#/components/schemas/AdminTestOrderSettlement'
+        - $ref: '#/components/schemas/AdminTestOrderAbandonCheckout'
+        - $ref: '#/components/schemas/AdminTestOrderConsentUpdate'
       discriminator:
         propertyName: action
         mapping:
@@ -3535,6 +4829,100 @@ components:
           hold: '#/components/schemas/AdminTestOrderHold'
           cancel: '#/components/schemas/AdminTestOrderCancel'
           smoke: '#/components/schemas/AdminTestOrderSmoke'
+          sale: '#/components/schemas/AdminTestOrderSale'
+          refund: '#/components/schemas/AdminTestOrderRefund'
+          dispute: '#/components/schemas/AdminTestOrderDispute'
+          settlement: '#/components/schemas/AdminTestOrderSettlement'
+          abandon-checkout: '#/components/schemas/AdminTestOrderAbandonCheckout'
+          consent-update: '#/components/schemas/AdminTestOrderConsentUpdate'
+
+    AdminTestOrderSale:
+      type: object
+      additionalProperties: false
+      required: [action, exciseBase]
+      properties:
+        action: { type: string, const: sale }
+        exciseBase:
+          type: string
+          enum: [in-sales-tax-base, excluded-from-sales-tax-base]
+          description: Whether excise is inside the synthetic sales-tax base.
+        region:
+          type: string
+          pattern: '^[A-Z]{2}$'
+          description: Two uppercase letters naming the taxing state. Defaults to `WA` in the base and `CA` excluded from it.
+        attributionContext:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          description: Opaque first-party click ids bound to the sale. `couponCode` finalizes as the attribution campaign.
+          properties:
+            clickId: { type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$' }
+            affiliateRef: { type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$' }
+            couponCode: { type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$' }
+
+    AdminTestOrderRefund:
+      type: object
+      additionalProperties: false
+      required: [action, orderId]
+      properties:
+        action: { type: string, const: refund }
+        orderId: { type: string, description: A synthetic preview order id from `sale`. }
+        disposition: { type: string, const: quarantined, default: quarantined }
+
+    AdminTestOrderDispute:
+      type: object
+      additionalProperties: false
+      required: [action, orderId]
+      properties:
+        action: { type: string, const: dispute }
+        orderId: { type: string, description: A synthetic preview order id from `sale`. }
+        status:
+          type: string
+          enum: [opened, won]
+          default: opened
+          description: '`won` requires an opened dispute on the order (409 `dispute_not_opened`).'
+
+    AdminTestOrderSettlement:
+      type: object
+      additionalProperties: false
+      required: [action, orderIds]
+      properties:
+        action: { type: string, const: settlement }
+        orderIds:
+          type: array
+          minItems: 1
+          maxItems: 50
+          uniqueItems: true
+          description: Synthetic preview order ids from `sale`; the batch settles every synthetic entry on them.
+          items: { type: string, minLength: 1, maxLength: 128 }
+
+    AdminTestOrderAbandonCheckout:
+      type: object
+      additionalProperties: false
+      required: [action]
+      properties:
+        action: { type: string, const: abandon-checkout }
+        checkoutId:
+          type: string
+          pattern: '^synthetic-checkout-[A-Za-z0-9-]{1,64}$'
+          description: Reusing an id is a replay that emits nothing. Minted when absent.
+
+    AdminTestOrderConsentUpdate:
+      type: object
+      additionalProperties: false
+      required: [action, channel, state]
+      properties:
+        action: { type: string, const: consent-update }
+        channel: { type: string, enum: [email, sms] }
+        state: { type: string, enum: [subscribed, unsubscribed] }
+        shopperRef:
+          type: string
+          pattern: '^synthetic-shopper-[A-Za-z0-9-]{1,64}$'
+          description: The synthetic shopper. Minted when absent.
+        installId:
+          type: string
+          format: uuid
+          description: An install of this tenant whose per-install `customerHash` the response returns.
 
     AdminTestOrderSmoke:
       type: object
@@ -3622,7 +5010,113 @@ components:
         `bind` returns `{processor}` with status 200. `create` returns `{order}` with
         status 201. `release`, `hold`, and `cancel` return `{order}` with status 200.
         `smoke` returns `{smoke}` with status 200 when all five steps pass (or the failing step's HTTP status with completed steps preserved).
+        `sale`, `refund`, `dispute`, and `settlement` return `{sale}`, `{refund}`, `{dispute}`, and
+        `{settlement}` with status 201. `abandon-checkout` returns `{checkout}` and
+        `consent-update` returns `{consent}` with status 200.
       oneOf:
+        - type: object
+          additionalProperties: false
+          required: [sale]
+          properties:
+            sale:
+              type: object
+              additionalProperties: false
+              required: [orderId, stage, exciseBase, region, currency, netMerchandiseMinor, shippingMinor, complianceFeesMinor, exciseTaxMinor, salesTaxMinor, totalMinor, commissionableSubtotalMinor, attributionId]
+              properties:
+                orderId: { type: string }
+                stage: { type: string, const: preview }
+                exciseBase: { type: string, enum: [in-sales-tax-base, excluded-from-sales-tax-base] }
+                region: { type: string }
+                currency: { type: string }
+                netMerchandiseMinor: { type: integer }
+                shippingMinor: { type: integer }
+                complianceFeesMinor: { type: integer }
+                exciseTaxMinor: { type: integer }
+                salesTaxMinor: { type: integer }
+                totalMinor: { type: integer }
+                commissionableSubtotalMinor: { type: integer, description: Net merchandise; excise, sales tax, shipping and fees are excluded. }
+                attributionId: { type: [string, 'null'] }
+        - type: object
+          additionalProperties: false
+          required: [refund]
+          properties:
+            refund:
+              type: object
+              additionalProperties: false
+              required: [orderId, refundId, disposition, currency, amountMinor, netMerchandiseMinor, salesTaxMinor, exciseTaxMinor]
+              properties:
+                orderId: { type: string }
+                refundId: { type: string }
+                disposition: { type: string, const: quarantined }
+                currency: { type: string }
+                amountMinor: { type: integer }
+                netMerchandiseMinor: { type: integer }
+                salesTaxMinor: { type: integer }
+                exciseTaxMinor: { type: integer }
+        - type: object
+          additionalProperties: false
+          required: [dispute]
+          properties:
+            dispute:
+              type: object
+              additionalProperties: false
+              required: [orderId, disputeId, status, currency, amountMinor]
+              properties:
+                orderId: { type: string }
+                disputeId: { type: string }
+                status: { type: string, enum: [opened, won] }
+                currency: { type: string }
+                amountMinor: { type: integer }
+        - type: object
+          additionalProperties: false
+          required: [settlement]
+          properties:
+            settlement:
+              type: object
+              additionalProperties: false
+              required: [settlementId, currency, orderIds, grossMinor, processingFeeMinor, reserveHoldbackMinor, reserveRateBps, feeMinor, netMinor, entryCount, settledAt]
+              properties:
+                settlementId: { type: string }
+                currency: { type: string }
+                orderIds: { type: array, items: { type: string } }
+                grossMinor: { type: integer }
+                processingFeeMinor: { type: integer }
+                reserveHoldbackMinor: { type: integer }
+                reserveRateBps: { type: integer }
+                feeMinor: { type: integer, description: 'Everything withheld from the payout: `processingFeeMinor + reserveHoldbackMinor`.' }
+                netMinor: { type: integer, description: '`grossMinor - feeMinor`.' }
+                entryCount: { type: integer }
+                settledAt: { type: string, format: date-time }
+        - type: object
+          additionalProperties: false
+          required: [checkout]
+          properties:
+            checkout:
+              type: object
+              additionalProperties: false
+              required: [checkoutId, currency, subtotalMinor, lineCount, abandonedAt, emitted]
+              properties:
+                checkoutId: { type: string }
+                currency: { type: string }
+                subtotalMinor: { type: integer }
+                lineCount: { type: integer }
+                abandonedAt: { type: string, format: date-time }
+                emitted: { type: boolean, description: False on a replayed checkout id or when no install is eligible. }
+        - type: object
+          additionalProperties: false
+          required: [consent]
+          properties:
+            consent:
+              type: object
+              additionalProperties: false
+              required: [shopperRef, channel, emailConsent, smsConsent, customerHash, updatedAt]
+              properties:
+                shopperRef: { type: string }
+                channel: { type: string, enum: [email, sms] }
+                emailConsent: { type: string, enum: [subscribed, unsubscribed, none] }
+                smsConsent: { type: string, enum: [subscribed, unsubscribed, none] }
+                customerHash: { type: [string, 'null'], description: The shopper's hash for `installId`, when given. }
+                updatedAt: { type: string, format: date-time }
         - type: object
           additionalProperties: false
           required: [processor]
