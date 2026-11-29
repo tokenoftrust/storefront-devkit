@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -161,6 +161,31 @@ test('--to refuses a manifest that is not a regular file and never writes throug
   assert.equal(res.status, 2);
   assert.match(res.stderr, /not a regular file/);
   assert.equal(readFileSync(victim, 'utf8'), 'precious');
+});
+
+test('--to --check reports a malformed, mismatched or non-regular manifest', () => {
+  const script = join(ROOT, 'packages/connector-kit/scripts/vendor.mjs');
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  const dir = join(mkdtempSync(join(tmpdir(), 'kit-manifest-check-')), 'copy');
+  assert.equal(run('--to', dir).status, 0);
+  assert.equal(run('--to', dir, '--check').status, 0);
+  const manifestPath = join(dir, MANIFEST_NAME);
+  const good = readFileSync(manifestPath, 'utf8');
+  for (const [bad, pattern] of [
+    ['not json {', /invalid .*not valid JSON/],
+    ['{"files":[]}', /invalid .*no files map/],
+    [good.replace(/[0-9a-f]{64}/, '0'.repeat(64)), /mismatch .*hashes differ/],
+  ]) {
+    writeFileSync(manifestPath, bad);
+    const res = run('--to', dir, '--check');
+    assert.equal(res.status, 1, bad);
+    assert.match(res.stderr, pattern);
+  }
+  unlinkSync(manifestPath);
+  symlinkSync(join(dir, 'does-not-exist'), manifestPath); // dangling link must not crash --check
+  const res = run('--to', dir, '--check');
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /not a regular file/);
 });
 
 test('recipe and example sources hold no token, signature or digest code of their own', () => {

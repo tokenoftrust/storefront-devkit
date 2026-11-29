@@ -12,7 +12,7 @@
 // An app is any directory directly under apps/private/recipes or apps/private/examples
 // that has a package.json. Its copy lives at <app>/vendor/connector-kit/.
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -35,7 +35,7 @@ export function vendorTargets(root = ROOT) {
 
 function listFiles(dir) {
   if (!existsSync(dir)) return [];
-  return readdirSync(dir, { recursive: true }).filter((p) => statSync(join(dir, p)).isFile()).sort();
+  return readdirSync(dir, { recursive: true }).filter((p) => lstatSync(join(dir, p)).isFile()).sort();
 }
 
 /** Human-readable differences between the kit source and one vendored copy; empty when identical. */
@@ -48,7 +48,31 @@ export function diffCopy(copyDir, srcDir = KIT_SRC) {
     else if (!readFileSync(join(srcDir, f)).equals(readFileSync(join(copyDir, f)))) problems.push(`differs ${f}`);
   }
   for (const f of have) if (!want.includes(f)) problems.push(`extra ${f}`);
+  problems.push(...manifestProblems(copyDir, srcDir, want));
   return problems;
+}
+
+/** A manifest, when present, must be a regular, parseable file whose hashes are the current kit's. */
+function manifestProblems(copyDir, srcDir, want) {
+  const path = join(copyDir, MANIFEST_NAME);
+  let stat;
+  try {
+    stat = lstatSync(path);
+  } catch {
+    return []; // a copy without a manifest is a legacy copy, not a drifted one
+  }
+  if (!stat.isFile()) return [`invalid ${MANIFEST_NAME}: not a regular file`];
+  let files;
+  try {
+    files = JSON.parse(readFileSync(path, 'utf8')).files;
+  } catch {
+    return [`invalid ${MANIFEST_NAME}: not valid JSON`];
+  }
+  if (files === null || typeof files !== 'object' || Array.isArray(files)) return [`invalid ${MANIFEST_NAME}: no files map`];
+  const expected = Object.fromEntries(want.map((f) => [f, sha256(readFileSync(join(srcDir, f)))]));
+  return JSON.stringify(Object.entries(files).sort()) === JSON.stringify(Object.entries(expected).sort())
+    ? []
+    : [`mismatch ${MANIFEST_NAME}: hashes differ from the kit`];
 }
 
 /**
