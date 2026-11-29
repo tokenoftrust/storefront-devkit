@@ -12,7 +12,7 @@
 // An app is any directory directly under apps/private/recipes or apps/private/examples
 // that has a package.json. Its copy lives at <app>/vendor/connector-kit/.
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -95,7 +95,12 @@ export function assertVendorTarget(target, srcDir = KIT_SRC, { adopt = false } =
   if (!existsSync(dest)) return;
   if (!statSync(dest).isDirectory()) throw new Error(`refusing to vendor into ${target}: not a directory`);
   const known = new Set(listFiles(srcDir));
-  const entries = readdirSync(dest, { withFileTypes: true }).filter((e) => e.name !== MANIFEST_NAME);
+  const all = readdirSync(dest, { withFileTypes: true });
+  const manifestEntry = all.find((e) => e.name === MANIFEST_NAME);
+  if (manifestEntry && !manifestEntry.isFile()) {
+    throw new Error(`refusing to vendor into ${target}: ${MANIFEST_NAME} is not a regular file`);
+  }
+  const entries = all.filter((e) => e.name !== MANIFEST_NAME);
   const strangers = entries.filter((e) => !(e.isFile() && known.has(e.name)));
   if (strangers.length > 0) {
     throw new Error(`refusing to replace ${target}: it holds ${strangers.map((e) => e.name).slice(0, 3).join(', ')}, which is not part of connector-kit; pass an empty or kit-only directory`);
@@ -133,7 +138,10 @@ export function vendorTo(dir, srcDir = KIT_SRC, options = {}) {
   mkdirSync(target, { recursive: true });
   cpSync(srcDir, target, { recursive: true, force: true });
   const files = Object.fromEntries(listFiles(srcDir).map((f) => [f, sha256(readFileSync(join(srcDir, f)))]));
-  writeFileSync(join(target, MANIFEST_NAME), `${JSON.stringify({ kit: 'storefront-connector-kit', files }, null, 2)}\n`);
+  // write beside, then rename over: rename replaces the directory entry itself and never follows a link
+  const staging = join(target, `${MANIFEST_NAME}.tmp-${process.pid}`);
+  writeFileSync(staging, `${JSON.stringify({ kit: 'storefront-connector-kit', files }, null, 2)}\n`, { flag: 'wx' });
+  renameSync(staging, join(target, MANIFEST_NAME));
   return target;
 }
 
@@ -141,10 +149,11 @@ export function checkAll(root = ROOT) {
   return vendorTargets(root).flatMap((copy) => diffCopy(copy).map((p) => `${relative(root, copy)}: ${p}`));
 }
 
-export function syncAll(root = ROOT) {
+/** Same provenance rules as --to: a locally edited copy is refused unless the caller passes adopt. */
+export function syncAll(root = ROOT, options = {}) {
   const targets = vendorTargets(root);
-  // the repo's own app copies live at a fixed convention path, so legacy (manifest-less) ones are adopted
-  for (const copy of targets) vendorTo(copy, KIT_SRC, { adopt: true });
+  for (const copy of targets) assertVendorTarget(canonical(copy), KIT_SRC, options);
+  for (const copy of targets) vendorTo(copy, KIT_SRC, options);
   return targets;
 }
 
@@ -182,6 +191,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
     console.log(`vendored connector-kit is in sync (${vendorTargets().length} apps)`);
   } else {
-    for (const t of syncAll()) console.log(`vendored ${relative(ROOT, t)}`);
+    try {
+      for (const t of syncAll(ROOT, { adopt: args.includes('--adopt') })) console.log(`vendored ${relative(ROOT, t)}`);
+    } catch (err) {
+      console.error(err.message);
+      process.exit(2);
+    }
   }
 }

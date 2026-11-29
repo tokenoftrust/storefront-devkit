@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSyn
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MANIFEST_NAME, checkAll, diffCopy, kitManifest, vendorTargets } from '../scripts/vendor.mjs';
+import { MANIFEST_NAME, VENDOR_DIR, checkAll, diffCopy, kitManifest, syncAll, vendorTargets } from '../scripts/vendor.mjs';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const SRC = join(ROOT, 'packages/connector-kit/src');
@@ -131,6 +131,36 @@ test('--to never deletes: an unmanaged JavaScript-only directory is refused and 
   assert.equal(viaLink.status, 2);
   assert.match(viaLink.stderr, /refusing to vendor/);
   assert.deepEqual(diffCopy(SRC), []);
+});
+
+test('syncAll keeps the provenance rules: a locally edited managed file is refused unless adopted', () => {
+  const root = mkdtempSync(join(tmpdir(), 'kit-sync-'));
+  const app = join(root, 'apps/private/recipes/demo');
+  mkdirSync(app, { recursive: true });
+  writeFileSync(join(app, 'package.json'), '{}');
+  syncAll(root);
+  syncAll(root); // an untouched managed copy upgrades fine
+  const edited = join(app, VENDOR_DIR, 'index.js');
+  writeFileSync(edited, 'local edit');
+  assert.throws(() => syncAll(root), /not provably a connector-kit file/);
+  assert.equal(readFileSync(edited, 'utf8'), 'local edit');
+  syncAll(root, { adopt: true });
+  assert.deepEqual(diffCopy(join(app, VENDOR_DIR)), []);
+});
+
+test('--to refuses a manifest that is not a regular file and never writes through it', () => {
+  const script = join(ROOT, 'packages/connector-kit/scripts/vendor.mjs');
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  const base = mkdtempSync(join(tmpdir(), 'kit-manifest-link-'));
+  const victim = join(base, 'victim.txt');
+  writeFileSync(victim, 'precious');
+  const dir = join(base, 'copy');
+  mkdirSync(dir);
+  symlinkSync(victim, join(dir, MANIFEST_NAME));
+  const res = run('--to', dir, '--adopt');
+  assert.equal(res.status, 2);
+  assert.match(res.stderr, /not a regular file/);
+  assert.equal(readFileSync(victim, 'utf8'), 'precious');
 });
 
 test('recipe and example sources hold no token, signature or digest code of their own', () => {
