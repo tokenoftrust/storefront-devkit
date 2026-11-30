@@ -6,7 +6,7 @@ All notable changes to the Storefront Devkit. Format loosely follows Keep a Chan
 
 ### Added
 - Pinned Private Apps 1.8.1 contract sync from Storefront commit
-  `3348d7d5b65b88d52370180decc1770f885fa876`: OpenAPI, AsyncAPI, scope catalog,
+  `41374c7a6cc6d23add165bd18a94a70a4b106510`: OpenAPI, AsyncAPI, scope catalog,
   app manifest schema, and ten export row schemas. `apps/private/contract/sync.json`
   records SHA-256 hashes; `scripts/sync-private-contract.mjs --check` verifies the
   checked-in bytes and can also compare a supplied source bundle.

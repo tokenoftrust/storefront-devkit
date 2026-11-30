@@ -14,7 +14,7 @@ test('pinned contract import checks source checksums and detects checked-in tamp
     cpSync(join(root, 'scripts/sync-private-contract.mjs'), join(temp, 'scripts/sync-private-contract.mjs'), { recursive: true, force: true });
     cpSync(join(root, 'apps/private/contract'), join(temp, 'apps/private/contract'), { recursive: true });
     const source = join(temp, 'source');
-    cpSync(join(root, '.tot-ref-storefront-3348d7d5b'), source, { recursive: true });
+    cpSync(join(root, '.tot-ref-storefront-41374c7a6'), source, { recursive: true });
     const script = join(temp, 'scripts/sync-private-contract.mjs');
     assert.match(run(script, ['--check', '--source', source]), /contract parity passed: 14 files/);
     const targetFile = join(temp, 'apps/private/contract/openapi.yaml');

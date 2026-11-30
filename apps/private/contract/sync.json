@@ -1,8 +1,8 @@
 {
   "contractRelease": "1.8.1",
-  "sourceSha": "3348d7d5b65b88d52370180decc1770f885fa876",
+  "sourceSha": "41374c7a6cc6d23add165bd18a94a70a4b106510",
   "files": {
-    "openapi.yaml": "e02b520e544a2b04fab14afcecde99f25eefba242dbf855f06e6e03443952599",
+    "openapi.yaml": "37cb0135d10c421e91de89c61c8dcff09e0e2863d15afc47aa0e423c793a75ec",
     "asyncapi.yaml": "2bb90c0d13d02834ac8e4bd08e31d4eaebade3cbf8ed04b115b20d2d8ffe8517",
     "scopes.json": "e2c5c63432fe0ec42217ac29ce4a08398408a59e2dd9cdbd043d42a81b1237d3",
     "tot-app.schema.json": "532f27bfdbf62ba9ab4bc69708eb6c106f56fbbf38144c1b6f9fcba937410382",

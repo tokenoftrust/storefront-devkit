@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const target = join(root, 'apps/private/contract');
 const metadataPath = join(target, 'sync.json');
-const pinnedSha = '3348d7d5b65b88d52370180decc1770f885fa876';
+const pinnedSha = '41374c7a6cc6d23add165bd18a94a70a4b106510';
 const args = process.argv.slice(2);
 const check = args.includes('--check');
 const sourceIndex = args.indexOf('--source');

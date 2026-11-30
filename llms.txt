@@ -22,7 +22,7 @@
   [AsyncAPI](./apps/private/contract/asyncapi.yaml),
   [scopes](./apps/private/contract/scopes.json),
   [app manifest schema](./apps/private/contract/tot-app.schema.json), and
-  [sync hashes](./apps/private/contract/sync.json) (source 3348d7d5b65b88d52370180decc1770f885fa876).
+  [sync hashes](./apps/private/contract/sync.json) (source 41374c7a6cc6d23add165bd18a94a70a4b106510).
   Export schemas:
   - [attributions.schema.json](./apps/private/contract/export-schemas/attributions.schema.json)
   - [catalog_products.schema.json](./apps/private/contract/export-schemas/catalog_products.schema.json)

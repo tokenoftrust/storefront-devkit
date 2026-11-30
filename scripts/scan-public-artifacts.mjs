@@ -138,21 +138,25 @@ function parse(text, name) {
   return [];
 }
 const reserved = host => /(?:^|\.)(?:example\.(?:com|net|org)|example|invalid|test|localhost)$/.test(host);
-const schemaFile = name => name.startsWith(CONTRACT) && !name.includes('/examples/') && name.endsWith('.json');
+const schemaFile = name => name.startsWith(CONTRACT) && !/\/(?:examples|fixtures)\//.test(name) && name.endsWith('.json');
+const pathIs = (actual, ...expected) => actual.length === expected.length && actual.every((part, i) => part === expected[i]);
 function allowedOrigin(name, leaf, host, url) {
   if (!leaf || leaf.key) return false;
   const p = leaf.keys;
   if (schemaFile(name) && p.length === 1 && p[0] === '$schema' && host === 'json-schema.org') return /^https:\/\/json-schema\.org\/(?:draft\/[^?#\s]+|schema)#?$/.test(url);
   if (schemaFile(name) && p.length === 1 && p[0] === '$id' && host === 'storefront.tokenoftrust.com') return /^https:\/\/storefront\.tokenoftrust\.com\/(?:private-apps\/contract|schemas\/private-apps)\/[\w./-]+\.schema\.json$/.test(url);
   if (![`${CONTRACT}openapi.yaml`, `${CONTRACT}asyncapi.yaml`].includes(name)) return false;
-  if (p.join('.') === 'externalDocs.url' && host === 'storefront.tokenoftrust.com') return url === 'https://storefront.tokenoftrust.com';
+  if (pathIs(p, 'externalDocs', 'url') && host === 'storefront.tokenoftrust.com') return url === 'https://storefront.tokenoftrust.com';
   const openapi = name.endsWith('/openapi.yaml');
+  // Official origins are accepted only in these public protocol metadata fields.
+  if (openapi && pathIs(p, 'info', 'contact', 'url') && host === 'storefront.tokenoftrust.com') return url === 'https://storefront.tokenoftrust.com';
+  if (!openapi && p.length === 3 && p[0] === 'servers' && typeof p[1] === 'string' && p[2] === 'url') return /^(?:https:\/\/)?(?:\{tenant\}|tot-preview)\.tokenoftrust\.store$/.test(url);
   const serverPath = p.length === 3 && p[0] === 'servers' && typeof p[1] === 'number' && p[2] === 'url';
   const operationServer = p[0] === 'paths' && typeof p[1] === 'string' && p[1].startsWith('/') &&
     ((p.length === 5 && p[2] === 'servers' && typeof p[3] === 'number' && p[4] === 'url') ||
      (p.length === 6 && /^(get|post|put|patch|delete|head|options|trace)$/.test(p[2]) && p[3] === 'servers' && typeof p[4] === 'number' && p[5] === 'url'));
   if (openapi && (serverPath || operationServer)) return /^https:\/\/(?:\{tenant\}|tot-preview)\.tokenoftrust\.store\/api\/apps(?:\/v1)?$/.test(url);
-  const metadataDescription = p.join('.') === 'info.description';
+  const metadataDescription = pathIs(p, 'info', 'description');
   const routingDescription = openapi && p[0] === 'paths' && p[1] === '/admin/test-orders' && p[2] === 'post' && p[3] === 'description' && p.length === 4;
   if (host === 'storefront.tokenoftrust.store' && (metadataDescription || routingDescription)) return /^https:\/\/storefront\.tokenoftrust\.store\/(?:\.well-known\/tot-app-authorization-metadata|<tenant>)$/.test(url);
   return false;
@@ -160,7 +164,7 @@ function allowedOrigin(name, leaf, host, url) {
 
 const PATTERNS = [
   ['INTERNAL_ROUTE', /\/api\/apps\/(?:internal|admin)(?:\/|\b)/gi],
-  ['INTERNAL_RESOURCE', /\b(?:TENANT_CACHE|STOREFRONT_DB|[A-Z][A-Z0-9_]*_DB|APPS_ADMIN_TENANT|INTERNAL_[A-Z_]+|[A-Z_]+_D1_BINDING)\b|\b(?:arn:aws:ssm:[^\s"'`]+|tot[-_]storefront[-_](?:prod|production|qa|internal)[\w-]*|app_install_credentials|app_install_secrets|tenant_secrets|storefront_internal_[a-z_]+)\b|\/(?:tot|storefront)\/(?:production|prod|qa|internal)\//g],
+  ['INTERNAL_RESOURCE', /\b(?:TENANT_CACHE|STOREFRONT_DB|[A-Z][A-Z0-9_]*_DB|APPS_ADMIN_TENANT|APPS_ADMIN_SECRET|APP_CONTACT_READS_PER_HOUR|INTERNAL_[A-Z_]+|[A-Z_]+_D1_BINDING)\b|\b(?:arn:aws:ssm:[^\s"'`]+|tot[-_]storefront[-_](?:prod|production|qa|internal)[\w-]*|app_install_credentials|app_install_secrets|tenant_secrets|storefront_internal_[a-z_]+)\b|\/(?:tot|storefront)\/(?:production|prod|qa|internal)\//g],
   ['TRACKING_ID', /\b(?:GTM-[A-Z0-9]{4,}|G-[A-Z0-9]{6,}|UA-\d{4,}-\d+|AW-\d{6,}|1Z[A-Z0-9]{16})\b/g],
   ['CREDENTIAL', /-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:AIza[A-Za-z0-9_-]{30,}|npm_[A-Za-z0-9]{30,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk_(?:live|test)_[A-Za-z0-9]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g],
 ];

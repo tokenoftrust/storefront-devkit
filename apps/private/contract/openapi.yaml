@@ -1387,7 +1387,7 @@ paths:
         the path, no body, no list or search. Admission is one guarded insert into the
         append-only app contact-access audit (install active with the scope, active
         assignment at the evaluated order version, live consent, fewer than
-        APP_CONTACT_READS_PER_HOUR admitted reads for this install in the last hour);
+        the configured hourly contact-read quota of admitted reads for this install in the last hour);
         nothing is decrypted before that row commits, and only the ship group is opened.
         Contact state is classified only after admission, so an unassigned order reveals
         nothing about its contact. Stage is the routed stage, and the stage the order's contact
@@ -1411,7 +1411,7 @@ paths:
         '410': { $ref: '#/components/responses/FulfillmentRefused' }
         '429':
           description: >
-            `quota`: this install has used its APP_CONTACT_READS_PER_HOUR admitted reads in the
+            `quota`: this install has used its configured hourly contact-read quota of admitted reads in the
             last hour. `Retry-After` is the whole seconds until the oldest counted read leaves
             the window. Nothing is read or decrypted, and the refusal adds no audit row.
           headers:
@@ -2831,8 +2831,8 @@ components:
       type: http
       scheme: bearer
       description: >
-        Headless operator principal: `Authorization: Bearer <APPS_ADMIN_SECRET>` with the
-        tenant named by `X-Tot-Tenant` (or fixed by `APPS_ADMIN_TENANT`). Unconfigured secret
+        Headless operator principal: `Authorization: Bearer <operator-bearer-token>` with the
+        tenant named by `X-Tot-Tenant` (or the credential's bound tenant). Unconfigured secret
         answers 503, a missing or wrong Bearer 401, an unresolvable tenant 400. Without
         `X-Tot-Caller-Capability` it holds owner authority; with it, developer authority.
         Not the app JWT.

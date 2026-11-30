@@ -158,3 +158,58 @@ test('detects credential env assignments, authorization literals, and uncommon h
   reason(JSON.stringify({ url: 'postgres://merchant.privatezone/database' }), 'NON_EXAMPLE_DOMAIN');
   reason(JSON.stringify({ contact: '(415) 555-2671' }), 'PII');
 });
+
+test('OpenAPI contact origin is allowed only in the exact metadata field', () => {
+  const origin = 'https://storefront.tokenoftrust.com';
+  const allowed = `openapi: 3.1.0\ninfo:\n  contact:\n    url: ${origin}\n`;
+  const name = `${contract}openapi.yaml`;
+  clean(name, allowed);
+  for (const text of [
+    `openapi: 3.1.0\ninfo:\n  contact:\n    example: ${origin}\n`,
+    `openapi: 3.1.0\nexamples:\n  info:\n    contact:\n      url: ${origin}\n`,
+    `openapi: 3.1.0\ninfo:\n  contact:\n    url:\n      example: ${origin}\n`,
+    allowed + `example: ${origin}\n`,
+    allowed.replace(origin, `${origin}.evil.com`),
+    allowed.replace(origin, `${origin}/private`),
+  ]) reason(text, 'NON_EXAMPLE_DOMAIN', name);
+  for (const wrongDoc of [`${contract}asyncapi.yaml`, `${contract}examples/openapi.yaml`, 'apps/private/recipes/marketing-esp-sync/openapi.yaml']) reason(allowed, 'NON_EXAMPLE_DOMAIN', wrongDoc);
+});
+
+test('AsyncAPI gateway origins are allowed only as direct named server URLs', () => {
+  const name = `${contract}asyncapi.yaml`;
+  for (const host of ['{tenant}.tokenoftrust.store', 'tot-preview.tokenoftrust.store']) {
+    for (const origin of [host, `https://${host}`]) {
+      const allowed = `asyncapi: 2.6.0\nservers:\n  gateway:\n    url: '${origin}'\n    protocol: https\n`;
+      clean(name, allowed);
+      for (const text of [
+        `asyncapi: 2.6.0\nexamples:\n  servers:\n    gateway:\n      url: '${origin}'\n`,
+        `asyncapi: 2.6.0\nservers:\n  gateway:\n    example: '${origin}'\n`,
+        `asyncapi: 2.6.0\nservers:\n  gateway:\n    url:\n      example: '${origin}'\n`,
+        `asyncapi: 2.6.0\nservers:\n  - url: '${origin}'\n`,
+        allowed + `example: '${origin}'\n`,
+        allowed.replace(origin, `${origin}.evil.com`),
+      ]) reason(text, 'NON_EXAMPLE_DOMAIN', name);
+      for (const wrongDoc of [`${contract}openapi.yaml`, `${contract}examples/asyncapi.yaml`, 'apps/private/recipes/marketing-esp-sync/asyncapi.yaml']) reason(allowed, 'NON_EXAMPLE_DOMAIN', wrongDoc);
+    }
+    for (const suffix of ['/private', ':8443', '?token=example']) reason(`asyncapi: 2.6.0\nservers:\n  gateway:\n    url: 'https://${host}${suffix}'\n`, 'NON_EXAMPLE_DOMAIN', name);
+  }
+});
+
+test('upstream-scrubbed control names remain forbidden everywhere', () => {
+  for (const value of ['APPS_ADMIN_SECRET', 'APP_CONTACT_READS_PER_HOUR']) {
+    reason(JSON.stringify({ value }), 'INTERNAL_RESOURCE');
+    reason(`openapi: 3.1.0\ninfo:\n  description: '${value}'\n`, 'INTERNAL_RESOURCE', `${contract}openapi.yaml`);
+  }
+});
+
+test('literal dotted keys cannot impersonate nested metadata paths', () => {
+  for (const key of ['info.contact.url', 'externalDocs.url']) reason(`${key}: https://storefront.tokenoftrust.com\n`, 'NON_EXAMPLE_DOMAIN', `${contract}openapi.yaml`);
+  reason('info.description: https://storefront.tokenoftrust.store/.well-known/tot-app-authorization-metadata\n', 'NON_EXAMPLE_DOMAIN', `${contract}asyncapi.yaml`);
+  reason('servers.gateway.url: https://tot-preview.tokenoftrust.store\n', 'NON_EXAMPLE_DOMAIN', `${contract}asyncapi.yaml`);
+});
+
+test('fixture paths never receive JSON Schema metadata exemptions', () => {
+  const name = `${contract}fixtures/tot-app.schema.json`;
+  reason('{"$schema":"https://json-schema.org/draft/2020-12/schema"}', 'NON_EXAMPLE_DOMAIN', name);
+  reason('{"$id":"https://storefront.tokenoftrust.com/private-apps/contract/tot-app.schema.json"}', 'NON_EXAMPLE_DOMAIN', name);
+});
