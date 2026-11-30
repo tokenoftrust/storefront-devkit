@@ -1,14 +1,14 @@
 {
   "kit": "storefront-connector-kit",
   "files": {
-    "api.js": "3a5f56f91e57164af839a60113b40d637a6015941c44062792d768075fff616c",
-    "auth.js": "3d350e8a377024837f89c7789f7a10bec961ba182ef5ad7bd7e78b6e50a2f267",
+    "api.js": "5e031e66897366f29b57a878c9010186120df4c39389227b882e7461a7001843",
+    "auth.js": "fba93a84ce229ac548df552eb09ec9134d3cf22bac6b0c6b51a39744d995b50d",
     "encoding.js": "6de8900e65174a9d53c6fb55bcfee2afe12a08f99a34280c002a176f1c1a388c",
     "errors.js": "f27facae7a1646baf223babb5384d03d376f9c21ddad7b685ebfe6d8e91fdc6a",
     "http-signature.js": "85d580fe46fafb6213dfd3f06aacf55c545599efaa203593f802748f9678dac3",
     "index.d.ts": "237ff2725812d51acf12253998afbfbb6694afa5e63102de3297eafdb824a521",
     "index.js": "30c0082fb74c253ac65d6a23fd1e32066be03d0f4aa9cbad8aae345a5c333851",
-    "metadata.js": "e3c61fd39334893e0b8a2c2bd3d33f7c958ddf3a7af4e280d6b00b3b193b13cc",
+    "metadata.js": "055ae2bb0757148ea4ec22853a5ab5bf181d98124e52a3c4ebb01445d2a2d11b",
     "rate-limit.js": "528b85d496bc533a051f50adbfb22f6a66286baaee7ee057e31653055b85b889",
     "retry.js": "b30f0776bf861894a297a589bf4df474e92aa0677c26140fc34ee692fcfbfc31",
     "structured-fields.js": "e253d027e19c61f5c48dbb09d927dc42d9cf43c926fe512c44cc06c77d08d5cc",

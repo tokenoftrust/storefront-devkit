@@ -1,0 +1,30 @@
+{
+  "contractVersion": "1",
+  "id": "com.example.affiliate-s2s-postback",
+  "name": "Affiliate S2S postback",
+  "version": "1.8.1",
+  "owner": {
+    "name": "Example Integrations",
+    "email": "apps@example.com"
+  },
+  "installMode": "external",
+  "scopes": [
+    "orders:webhook",
+    "attribution:read",
+    "attribution:write"
+  ],
+  "webhooks": {
+    "endpoint": "https://connector.example.com/webhooks/tot",
+    "topics": [
+      "order.paid"
+    ]
+  },
+  "clientAuth": {
+    "method": "private_key_jwt",
+    "jwksUri": "https://connector.example.com/.well-known/jwks.json"
+  },
+  "retention": {
+    "eventLogDays": 7,
+    "piiRedaction": "strict"
+  }
+}

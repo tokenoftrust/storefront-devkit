@@ -1,6 +1,6 @@
 {
   "schema": "tot.private-apps.error-codes/1",
-  "contractVersion": "1.8.0",
+  "contractVersion": "1.8.1",
   "codes": [
     {
       "code": "accounting_ref_conflict",

@@ -7,6 +7,6 @@
   "carrier": "UPS",
   "tracking": {
     "number": "EXAMPLE000123456",
-    "url": "https://www.ups.com/track?tracknum=EXAMPLE000123456"
+    "url": "https://example.com/track?tracknum=EXAMPLE000123456"
   }
 }

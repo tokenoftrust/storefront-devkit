@@ -1,0 +1,15 @@
+{
+  "id": "private-app-recipe-bi-warehouse-export",
+  "kind": "recipe",
+  "title": "BI warehouse export",
+  "description": "Runnable synthetic signed-webhook reference with contract API calls and guarded outbound delivery.",
+  "tags": [
+    "private-apps",
+    "recipe",
+    "bi-warehouse-export"
+  ],
+  "contract": "private-apps@1.8",
+  "requires": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "id": "private-app-recipe-accounting-gl-close",
+  "kind": "recipe",
+  "title": "Accounting GL close",
+  "description": "Runnable synthetic signed-webhook reference with contract API calls and guarded outbound delivery.",
+  "tags": [
+    "private-apps",
+    "recipe",
+    "accounting-gl-close"
+  ],
+  "contract": "private-apps@1.8",
+  "requires": {
+    "node": ">=20"
+  }
+}

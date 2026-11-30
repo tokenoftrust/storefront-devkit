@@ -58,7 +58,7 @@ export class ConnectorAuthClient {
 
   /**
    * @param {object} options
-   * @param {string} options.origin The storefront origin, e.g. https://acme.tokenoftrust.store.
+   * @param {string} options.origin The storefront origin, e.g. https://store.example.com.
    * @param {string} [options.tenant] Store slug on a shared host. Can also be supplied as a single path segment in origin.
    * @param {string} options.clientId The installation's client id.
    * @param {string} [options.clientSecret] For `client_secret_basic` (default) or `client_secret_post`.

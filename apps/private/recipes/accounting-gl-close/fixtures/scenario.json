@@ -1,0 +1,28 @@
+{
+  "topic": "settlement.recorded",
+  "data": {
+    "settlementId": "batch_demo",
+    "currency": "USD",
+    "grossMinor": 10000,
+    "feeMinor": 300,
+    "netMinor": 9700,
+    "entryCount": 2,
+    "settledAt": "2026-11-29T12:00:00.000Z"
+  },
+  "settlement": {
+    "settlementId": "batch_demo",
+    "currency": "USD",
+    "grossMinor": 10000,
+    "feeMinor": 300,
+    "netMinor": 9635,
+    "entryCount": 2,
+    "settledAt": "2026-11-29T12:00:00.000Z",
+    "updatedAt": "2026-11-29T12:00:00.000Z",
+    "rollingReserveWithheldMinor": 100,
+    "rollingReserveReleasedMinor": 50,
+    "chargebackDebitsMinor": 25,
+    "chargebackCreditsMinor": 10,
+    "externalAccountingRef": null,
+    "targetSystem": null
+  }
+}

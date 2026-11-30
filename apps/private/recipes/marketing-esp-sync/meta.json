@@ -1,0 +1,15 @@
+{
+  "id": "private-app-recipe-marketing-esp-sync",
+  "kind": "recipe",
+  "title": "Marketing ESP sync",
+  "description": "Runnable synthetic signed-webhook reference with contract API calls and guarded outbound delivery.",
+  "tags": [
+    "private-apps",
+    "recipe",
+    "marketing-esp-sync"
+  ],
+  "contract": "private-apps@1.8",
+  "requires": {
+    "node": ">=20"
+  }
+}

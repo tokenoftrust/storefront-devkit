@@ -37,7 +37,7 @@ function parseStoreUrl(origin, allowTenantPath) {
   try {
     url = new URL(match[1]);
   } catch {
-    throw new TypeError('origin must be an absolute URL such as https://acme.tokenoftrust.store');
+    throw new TypeError('origin must be an absolute URL such as https://store.example.com');
   }
   const loopback = url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname);
   if (url.protocol !== 'https:' && !loopback) throw new TypeError('origin must use https');

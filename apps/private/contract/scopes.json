@@ -143,10 +143,10 @@
     {
       "id": "accounting:write-ref",
       "x-tot-maturity": "alpha",
-      "grants": "Record or idempotently replay the external general-ledger reference on one subledger entry (POST /accounting/entries/{entryId}/external-ref).",
-      "access": "write (external GL reference on one ledger entry only)",
-      "dataMinimization": "Request body is closed to externalAccountingRef (1..128 characters of letters, digits and ._:-) and targetSystem (qbo, xero, netsuite or other). Writes only that insert-once reference, one append-only audit row holding the reference's sha256 digest, and the install's idempotency record. Cannot alter an amount, a jurisdiction, an entry kind or any order, payment, tax or compliance record.",
-      "pii": "none — ledger entry id and external reference only."
+      "grants": "Record or idempotently replay the external general-ledger reference on one subledger entry or one settlement batch (POST /accounting/entries/{entryId}/external-ref, POST /accounting/settlements/{settlementId}/external-ref).",
+      "access": "write (external GL reference on one ledger entry or settlement batch only)",
+      "dataMinimization": "Request body is closed to externalAccountingRef (1..128 characters of letters, digits and ._:-) and targetSystem (qbo, xero, netsuite or other). Writes only that insert-once reference, one append-only audit row holding the reference's sha256 digest, and the install's idempotency record. Cannot alter an amount, a jurisdiction, an entry kind or any order, payment, settlement, tax or compliance record.",
+      "pii": "none — ledger entry or settlement id and external reference only."
     },
     {
       "id": "attribution:manage-codes",

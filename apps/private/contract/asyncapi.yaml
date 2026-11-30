@@ -2,7 +2,7 @@ asyncapi: 2.6.0
 id: 'urn:com:tokenoftrust:storefront:private-apps:webhooks'
 info:
   title: Storefront Private Apps Webhook Spine
-  version: "1.8.0"
+  version: "1.8.1"
   description: >
     Outbound webhook events delivered to installed Storefront Private Apps. Every event
     is a CloudEvents 1.0 JSON envelope delivered over HTTPS POST and signed with HTTP
@@ -584,7 +584,7 @@ components:
       type: object
       additionalProperties: false
       description: >
-        Closed five-key payload of order.refunded, scoped to one commerce stage: a `preview`
+        Closed payload of order.refunded (five required keys, optional `returnDisposition`), scoped to one commerce stage: a `preview`
         event reaches only `test` installs and a `publication` event only `production` installs.
         Emitted when a forwarded refund appends a contra entry to the financial sub-ledger.
         Carries no customer identity.
@@ -595,6 +595,10 @@ components:
         currency: { type: string, pattern: '^[A-Z]{3}$' }
         amountMinor: { type: integer, minimum: 0, description: Minor units. }
         occurredAt: { type: string, format: date-time }
+        returnDisposition:
+          type: string
+          enum: [none, restocked, quarantined, damaged]
+          description: What happened to the returned goods; present when the forward declares it.
 
     OrderDisputedData:
       type: object
@@ -603,12 +607,13 @@ components:
         Closed six-key payload of order.disputed, scoped to one commerce stage: a `preview`
         event reaches only `test` installs and a `publication` event only `production` installs.
         Emitted when a forwarded dispute appends an entry to the financial sub-ledger (`opened`
-        is a contra entry, `won` reverses it). Carries no customer identity.
+        is a contra entry, `won` reverses it, `lost` carries only the amount that moves when the
+        dispute is lost). Carries no customer identity.
       required: [orderId, disputeId, status, currency, amountMinor, occurredAt]
       properties:
         orderId: { type: string }
         disputeId: { type: string }
-        status: { type: string, enum: [opened, won] }
+        status: { type: string, enum: [opened, won, lost] }
         currency: { type: string, pattern: '^[A-Z]{3}$' }
         amountMinor: { type: integer, minimum: 0, description: Minor units. }
         occurredAt: { type: string, format: date-time }
@@ -617,19 +622,37 @@ components:
       type: object
       additionalProperties: false
       description: >
-        Closed seven-key payload of settlement.recorded, scoped to one commerce stage: a
+        Closed payload of settlement.recorded (seven required keys plus optional settlement detail), scoped to one commerce stage: a
         `preview` event reaches only `test` installs and a `publication` event only `production`
         installs. Emitted when a forwarded processor settlement batch is recorded.
-        grossMinor - feeMinor = netMinor. Carries no customer identity.
+        The six-term balance holds: grossMinor - feeMinor - rollingReserveWithheldMinor +
+        rollingReserveReleasedMinor - chargebackDebitsMinor + chargebackCreditsMinor = netMinor.
+        Carries no customer identity.
       required: [settlementId, currency, grossMinor, feeMinor, netMinor, entryCount, settledAt]
       properties:
         settlementId: { type: string }
         currency: { type: string, pattern: '^[A-Z]{3}$' }
         grossMinor: { type: integer, description: Minor units. }
         feeMinor: { type: integer, minimum: 0, description: Minor units. }
-        netMinor: { type: integer, description: "Minor units; grossMinor - feeMinor = netMinor." }
+        netMinor: { type: integer, description: "Minor units; the six-term balance resolves to this value." }
         entryCount: { type: integer, minimum: 0 }
         settledAt: { type: string, format: date-time }
+        processorCode: { type: string, pattern: '^[a-z0-9][a-z0-9_.-]{0,63}$' }
+        payoutDate: { type: string, format: date }
+        rollingReserveWithheldMinor: { type: integer, minimum: 0, description: Minor units; absent means 0. }
+        rollingReserveReleasedMinor: { type: integer, minimum: 0, description: Minor units; absent means 0. }
+        chargebackDebitsMinor: { type: integer, minimum: 0, description: Minor units; absent means 0. }
+        chargebackCreditsMinor: { type: integer, minimum: 0, description: Minor units; absent means 0. }
+        orderIds:
+          type: array
+          maxItems: 500
+          uniqueItems: true
+          items: { type: string }
+        refundIds:
+          type: array
+          maxItems: 500
+          uniqueItems: true
+          items: { type: string }
 
     CatalogProductUpdateData:
       type: object
@@ -754,15 +777,50 @@ components:
       type: object
       additionalProperties: false
       description: >
-        Closed five-key payload of checkout.abandoned, scoped to one commerce stage. Carries no
-        customer identity.
+        Closed payload of checkout.abandoned, scoped to one commerce stage and delivered once per
+        eligible install. Carries no raw customer identity: no name, email, phone, address or
+        shopper id, in the payload or in resumeUrl.
       required: [checkoutId, currency, subtotalMinor, lineCount, abandonedAt]
       properties:
         checkoutId: { type: string, minLength: 1, maxLength: 256 }
         currency: { type: string, pattern: '^[A-Z]{3}$' }
         subtotalMinor: { type: integer, minimum: 0, description: Minor units. }
-        lineCount: { type: integer, minimum: 1 }
+        lineCount: { type: integer, minimum: 1, description: The checkout's true line count, even when items is bounded. }
         abandonedAt: { type: string, format: date-time }
+        customerHash:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: >
+            This install's own salted hash of the shopper account (the same value its order and
+            consent events carry). Present only when exactly one signed-in shopper is bound to the
+            checkout; another install receives a different hash for the same shopper.
+        shippingStateCode:
+          type: string
+          pattern: '^[A-Z]{2}$'
+          description: Two-letter state or province code of the shipping destination. Omitted for any other shape.
+        items:
+          type: array
+          minItems: 1
+          maxItems: 50
+          description: The first 50 lines of the checkout, never more than lineCount.
+          items:
+            type: object
+            additionalProperties: false
+            required: [sku, quantity, lineTotalMinor]
+            properties:
+              sku: { type: string, minLength: 1, maxLength: 256 }
+              handle: { type: string, pattern: '^[a-z0-9][a-z0-9-]{0,119}$' }
+              quantity: { type: integer, minimum: 1 }
+              lineTotalMinor: { type: integer, minimum: 0, description: Unit price times quantity, in minor units. }
+        resumeUrl:
+          type: string
+          format: uri
+          maxLength: 2048
+          pattern: '^https://[a-z0-9.:-]+/api/commerce/checkout-resume\?token=v1\.[A-Za-z0-9_:-]{1,128}\.[1-9][0-9]{0,11}\.[a-f0-9]{64}$'
+          description: >
+            Publication stage only. Signed link on the store's canonical origin that restores the
+            checkout's items into the visitor's cart. Expires within seven days and is refused once
+            the checkout becomes an order. Omitted when the store has no resume signing key.
 
     ExportCompletedData:
       type: object
