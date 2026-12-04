@@ -5,9 +5,9 @@
 // bounded backoff; `Retry-After` is honored exactly. One 401 refreshes the
 // token and repeats the call. Cursor pagination (`cursor` / `nextCursor`, with
 // `limit` and `updatedSince`) drains every page.
-import { ApiError, AuthError, ConnectorError, TransportError, safeCode, safeRequestId } from './errors.js';
+import { ApiError, AuthError, ConnectorError, TransportError, safeCode, safeRequestId, extractDiagnosticRef } from './errors.js';
 import { hex, sha256, utf8 } from './encoding.js';
-import { API_PREFIX, resolveStoreBase } from './metadata.js';
+import { API_PREFIX, TOKEN_PATH, resolveStoreBase } from './metadata.js';
 import { RETRYABLE_STATUS, backoffDelay, defaultSleep, parseRetryAfter, retryPolicy } from './retry.js';
 
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -68,6 +68,8 @@ export class ApiClient {
   constructor({
     origin,
     tenant,
+    stage,
+    previewOrigin,
     auth,
     retry,
     fetch: fetchImpl = (...args) => globalThis.fetch(...args),
@@ -77,10 +79,17 @@ export class ApiClient {
     onRetry,
   }) {
     if (!auth || typeof auth.getAccessToken !== 'function') throw new TypeError('auth must provide getAccessToken()');
-    const { bareOrigin, base } = resolveStoreBase(origin, tenant);
-    this.origin = bareOrigin;
+    const { bareOrigin, base } = resolveStoreBase(origin, tenant, { stage, previewOrigin });
+    if ((auth.stage !== undefined && stage !== undefined && auth.stage !== stage) ||
+        (auth.tokenEndpoint !== undefined && auth.tokenEndpoint !== `${base}${TOKEN_PATH}`)) {
+      throw new TypeError('auth and API must use the same store surface and stage');
+    }
+    Object.defineProperties(this, {
+      origin: { value: bareOrigin, enumerable: true },
+      stage: { value: stage ?? auth.stage, enumerable: true },
+      auth: { value: auth, enumerable: true },
+    });
     this.#apiPrefix = `${base.slice(bareOrigin.length)}${API_PREFIX}`;
-    this.auth = auth;
     this.retry = retryPolicy(retry);
     this.fetch = fetchImpl;
     this.sleep = sleep;
@@ -203,17 +212,19 @@ export class ApiClient {
     const text = await res.text();
     let body = null;
     if (text !== '') {
-      try {
+      if (res.ok && res.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'text/csv') {
+        body = text;
+      } else try {
         body = JSON.parse(text);
       } catch {
         body = null;
       }
     }
-    return { status: res.status, body, headers: res.headers, requestId };
+    return { status: res.status, body, headers: res.headers, requestId, diagnosticRef: extractDiagnosticRef(res.headers, body) };
   }
 
-  refusal(res, { body, requestId }, path) {
-    if (res.status >= 300 && res.status < 400) return new TransportError({ code: 'redirect_refused', status: res.status, requestId });
+  refusal(res, { body, requestId, diagnosticRef }, path) {
+    if (res.status >= 300 && res.status < 400) return new TransportError({ code: 'redirect_refused', status: res.status, requestId, diagnosticRef });
     const code = safeCode(body?.code ?? body?.error ?? (body === null ? `http_${res.status}` : undefined));
     const holds = Array.isArray(body?.holds) ? body.holds.map(safeCode) : undefined;
     const isInventoryBatchRefusal =
@@ -223,6 +234,7 @@ export class ApiClient {
       code,
       status: res.status,
       requestId: requestId ?? safeRequestId(body?.requestId),
+      diagnosticRef,
       retryable: RETRYABLE_STATUS.has(res.status),
       retryAfterMs: parseRetryAfter(res.headers.get('retry-after'), this.now()),
       holds,

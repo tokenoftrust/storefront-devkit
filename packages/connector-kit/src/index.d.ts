@@ -23,6 +23,10 @@ interface StoreOptions {
   origin: string;
   /** Store slug on a shared host. Omit when the slug is already in origin. */
   tenant?: string;
+  /** Stage is selected by the host; this option guards client configuration. */
+  stage?: 'preview' | 'publication';
+  /** Bare preview origin override. Requires stage: 'preview'; tenant is preserved. */
+  previewOrigin?: string;
 }
 
 export type ConnectorAuthClientOptions = StoreOptions & {
@@ -50,8 +54,9 @@ export interface AccessToken {
 
 export class ConnectorAuthClient {
   constructor(options: ConnectorAuthClientOptions);
-  origin: string;
-  tokenEndpoint: string;
+  readonly origin: string;
+  readonly tokenEndpoint: string;
+  readonly stage?: 'preview' | 'publication';
   clientId: string;
   method: ClientAuthMethod;
   getAccessToken(options?: { forceRefresh?: boolean }): Promise<string>;
@@ -66,6 +71,7 @@ export interface ConnectorErrorFields {
   code: string;
   status?: number;
   requestId?: string;
+  diagnosticRef?: string;
   retryable?: boolean;
   retryAfterMs?: number;
   holds?: string[];
@@ -82,6 +88,7 @@ export class ConnectorError extends Error implements ConnectorErrorFields {
   code: string;
   status?: number;
   requestId?: string;
+  diagnosticRef?: string;
   retryable: boolean;
   retryAfterMs?: number;
   holds?: string[];
@@ -142,6 +149,7 @@ export interface ApiResponse<Body = unknown> {
   body: Body;
   headers: Headers;
   requestId?: string;
+  diagnosticRef?: string;
   idempotencyKey?: string;
 }
 
@@ -165,7 +173,8 @@ export interface ApiPage<Item = unknown, Body = unknown> {
 
 export class ApiClient {
   constructor(options: ApiClientOptions);
-  origin: string;
+  readonly origin: string;
+  readonly stage?: 'preview' | 'publication';
   url(path: string, query?: Record<string, unknown>): string;
   request<Body = unknown>(request: ApiRequest): Promise<ApiResponse<Body>>;
   get<Body = unknown>(path: string, options?: ApiReadOptions): Promise<ApiResponse<Body>>;
