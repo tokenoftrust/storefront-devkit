@@ -1,16 +1,19 @@
 {
   "kit": "storefront-connector-kit",
   "files": {
-    "api.js": "3a5f56f91e57164af839a60113b40d637a6015941c44062792d768075fff616c",
-    "auth.js": "3d350e8a377024837f89c7789f7a10bec961ba182ef5ad7bd7e78b6e50a2f267",
+    "api.js": "cb8d61fdcd47cd8b2be1b2941ab31aa157d6221591b5c10c75bd550e2fff2c3d",
+    "auth.js": "2935f5f3a55a08c328e2e87662d70638dee35102f2c2fc201b6c5edc68b2a3a3",
     "encoding.js": "6de8900e65174a9d53c6fb55bcfee2afe12a08f99a34280c002a176f1c1a388c",
-    "errors.js": "f27facae7a1646baf223babb5384d03d376f9c21ddad7b685ebfe6d8e91fdc6a",
+    "errors.js": "4c9081a6565ad26fe6d831d2ca8b1fc32dbe78605f9d3caac442f1171cf97bd1",
+    "generated.d.ts": "85f349b5385161cd3c5baba6ae41aeadbca7dd7c18a06fa271ccd1971d5449ec",
+    "generated.js": "50e47685e3840d5f980604f1be8efcc3334319835a88b927cbae7046e4e20bfa",
     "http-signature.js": "85d580fe46fafb6213dfd3f06aacf55c545599efaa203593f802748f9678dac3",
-    "index.d.ts": "237ff2725812d51acf12253998afbfbb6694afa5e63102de3297eafdb824a521",
-    "index.js": "30c0082fb74c253ac65d6a23fd1e32066be03d0f4aa9cbad8aae345a5c333851",
-    "metadata.js": "e3c61fd39334893e0b8a2c2bd3d33f7c958ddf3a7af4e280d6b00b3b193b13cc",
+    "index.d.ts": "7d4e57022ce8f4fc9d5d9a11c8a0213553dbb15b1841f6fab13593f325157e85",
+    "index.js": "835e4a988c7db692d4cf2b74f39620aceb7fc87f721e98c7987e0b98aef2f375",
+    "metadata.js": "7d7ea932bfc774f9a6d0b6c88ef1590b8a14e7fa7bc09ac7bf792d547996b411",
     "rate-limit.js": "528b85d496bc533a051f50adbfb22f6a66286baaee7ee057e31653055b85b889",
     "retry.js": "b30f0776bf861894a297a589bf4df474e92aa0677c26140fc34ee692fcfbfc31",
+    "sse.js": "3857183ee35d504ae4c17b31c20b63d7b2bc8a3440159e05ea45d7bb63331036",
     "structured-fields.js": "e253d027e19c61f5c48dbb09d927dc42d9cf43c926fe512c44cc06c77d08d5cc",
     "webhook.js": "bdfd2a10c126cafc68114064429ec4211e6f142c9f4a663d13e80c16b5df3489"
   }

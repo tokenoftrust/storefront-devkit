@@ -1,3 +1,18 @@
+import type { ApiNamespaces } from './generated.js';
+export type { ApiNamespaces, ContractSchemas, ContractOperations } from './generated.js';
+export function createNamespaces(api: Pick<ApiClient, 'request'>): ApiNamespaces;
+
+export interface SseOptions {
+  maxBytes?: number;
+  maxEventBytes?: number;
+  maxEvents?: number;
+  maxDurationMs?: number;
+  signal?: AbortSignal;
+}
+export interface SseEvent { data: string; event: string; id: string; }
+/** Bounded SSE response parser; cancellation closes the body on abort, failure or consumer break. */
+export function parseSse(response: Response, options?: SseOptions): AsyncGenerator<SseEvent, void, unknown>;
+
 export const KIT_VERSION: string;
 export const CONTRACT_VERSION: 'private-apps@1.8';
 
@@ -175,6 +190,11 @@ export class ApiClient {
   constructor(options: ApiClientOptions);
   readonly origin: string;
   readonly stage?: 'preview' | 'publication';
+  readonly commerce: ApiNamespaces['commerce'];
+  readonly catalog: ApiNamespaces['catalog'];
+  readonly apps: ApiNamespaces['apps'];
+  readonly exports: ApiNamespaces['exports'];
+  readonly attribution: ApiNamespaces['attribution'];
   url(path: string, query?: Record<string, unknown>): string;
   request<Body = unknown>(request: ApiRequest): Promise<ApiResponse<Body>>;
   get<Body = unknown>(path: string, options?: ApiReadOptions): Promise<ApiResponse<Body>>;

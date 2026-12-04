@@ -4,6 +4,17 @@
 const SAFE_CODE = /^[a-z][a-z0-9_.:-]{0,63}$/;
 const SAFE_REQUEST_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 const SAFE_FIELD = /^[A-Za-z0-9_.\[\]:-]{1,128}$/;
+const DIAGNOSTIC_REF = /^TOT-[PL]\d{6}-[0-9A-HJKMNP-TV-Z]{6}$/;
+
+function safeDiagnosticRef(value) {
+  return typeof value === 'string' && DIAGNOSTIC_REF.exec(value)?.[0] === value ? value : undefined;
+}
+
+/** Only the opaque diagnostic reference is retained, never remote explanatory text. */
+export function extractDiagnosticRef(headers, body) {
+  return [headers.get('x-tot-diagnostic-ref'), headers.get('x-diagnostic-ref'), body?.diagnosticRef, body?.diagnostic_ref, body?.error?.diagnosticRef]
+    .map(safeDiagnosticRef).find(value => value !== undefined);
+}
 
 /** A remote code if it is shaped like one, otherwise `unexpected`. */
 export function safeCode(value) {
@@ -31,13 +42,14 @@ export class ConnectorError extends Error {
    * @param {string} [fields.idempotencyKey] The key a failed write was sent under; resend under it.
    * @param {unknown} [fields.cause]
    */
-  constructor({ kind, code, status, requestId, retryable = false, retryAfterMs, holds, field, index, reasons, idempotencyKey, cause }) {
+  constructor({ kind, code, status, requestId, diagnosticRef, retryable = false, retryAfterMs, holds, field, index, reasons, idempotencyKey, cause }) {
     super(status === undefined ? `${kind}:${code}` : `${kind}:${code} (${status})`, cause === undefined ? undefined : { cause });
     this.name = 'ConnectorError';
     this.kind = kind;
     this.code = code;
     this.status = status;
     this.requestId = requestId;
+    this.diagnosticRef = safeDiagnosticRef(diagnosticRef);
     this.retryable = retryable;
     this.retryAfterMs = retryAfterMs;
     this.holds = holds;
@@ -53,7 +65,7 @@ export class ConnectorError extends Error {
   /** The loggable fields. Never includes a cause, a body or a credential. */
   toJSON() {
     const out = { kind: this.kind, code: this.code };
-    for (const key of ['status', 'requestId', 'retryable', 'retryAfterMs', 'holds', 'field', 'index', 'reasons', 'idempotencyKey']) {
+    for (const key of ['status', 'requestId', 'diagnosticRef', 'retryable', 'retryAfterMs', 'holds', 'field', 'index', 'reasons', 'idempotencyKey']) {
       if (this[key] !== undefined) out[key] = this[key];
     }
     return out;

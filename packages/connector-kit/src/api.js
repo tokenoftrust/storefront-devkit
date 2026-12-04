@@ -9,6 +9,7 @@ import { ApiError, AuthError, ConnectorError, TransportError, safeCode, safeRequ
 import { hex, sha256, utf8 } from './encoding.js';
 import { API_PREFIX, TOKEN_PATH, resolveStoreBase } from './metadata.js';
 import { RETRYABLE_STATUS, backoffDelay, defaultSleep, parseRetryAfter, retryPolicy } from './retry.js';
+import { createNamespaces } from './generated.js';
 
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const METHODS = new Set(['GET', 'HEAD', ...MUTATING]);
@@ -96,6 +97,9 @@ export class ApiClient {
     this.random = random;
     this.now = now;
     this.onRetry = onRetry;
+    for (const [name, namespace] of Object.entries(createNamespaces(this))) {
+      Object.defineProperty(this, name, { value: namespace, enumerable: true });
+    }
   }
 
   get(path, options) {

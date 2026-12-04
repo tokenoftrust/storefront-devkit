@@ -21,7 +21,7 @@ import { deriveIdempotencyKey } from '../../vendor/connector-kit/index.js';
 import { log as defaultLog, logError } from '../../core/log.mjs';
 
 /** WMS movement reason -> Storefront InventoryMovementReason. Extend for your WMS's codes. */
-export const REASONS = { RECEIVE: 'received', PICK: 'picked', RESTOCK: 'restock', DAMAGE: 'damaged', CYCLE_COUNT: 'cycle_count', TRANSFER: 'transfer' };
+export const REASONS = { __proto__: null, RECEIVE: 'received', PICK: 'picked', RESTOCK: 'restock', DAMAGE: 'damaged', CYCLE_COUNT: 'cycle_count', TRANSFER: 'transfer' };
 const MAX_BATCH = 250;
 
 export function createInventorySync({ tot, provider, store, locationId, fulfillable = false, log = defaultLog }) {
@@ -132,15 +132,16 @@ export function createInventorySync({ tot, provider, store, locationId, fulfilla
     await store.delete('wms:cursor');
   }
 
-  const handlers = { 'inventory.changed': async (e) => void (await onInventoryChanged(e.data)) };
+  const handlers = { __proto__: null, 'inventory.changed': async (e) => void (await onInventoryChanged(e.data)) };
   return { declareLocation, sync, onInventoryChanged, report, cleanup, handlers };
 }
 
 export function providerClient(base) {
   return async function provider(method, path) {
-    const res = await fetch(`${base}${path}`, { method });
+    const res = await fetch(`${base}${path}`, { method, redirect: 'manual' });
+    if (res.status >= 300 && res.status < 400) throw Object.assign(new Error('provider redirect refused'), { code: 'provider_redirect', status: res.status });
     const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw Object.assign(new Error(`provider ${method} ${path} -> ${res.status}`), { code: 'provider_error', status: res.status });
+    if (!res.ok) throw Object.assign(new Error('provider request refused'), { code: 'provider_error', status: res.status });
     return json;
   };
 }
