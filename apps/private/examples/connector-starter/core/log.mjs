@@ -2,8 +2,9 @@
 // address can never reach the console or a log file by accident.
 import { safeCode } from '../vendor/connector-kit/index.js';
 
-const PII_KEYS = /e-?mail|phone|identifier|ship_?to|recipient|address|postal|^name$|company|line[12]|city|region|country/i;
-const SECRET_KEYS = /secret|token|authorization|password|private_?key|cookie|bearer|api[_-]?key|credential/i;
+// Match normalized key families conservatively, including compound personal names.
+const PII_KEYS = /email|phone|identifier|shipto|recipient|address|postal|name$|company|line[12]|city|region|country|zip|street|^dob$|birth|^ip$/i;
+const SECRET_KEYS = /secret|token|authorization|password|privatekey|cookie|bearer|apikey|credential|sessionid|accesskey/i;
 
 function scrub(value, depth = 0) {
   // Stop traversal without returning unsanitized descendants (also bounds cycles).
@@ -15,8 +16,9 @@ function scrub(value, depth = 0) {
   const out = Array.isArray(value) ? Object.setPrototypeOf([], null) : Object.create(null);
   for (const [k, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(value))) {
     if (k === 'toJSON' || !descriptor.enumerable || !Object.hasOwn(descriptor, 'value')) continue;
-    if (PII_KEYS.test(k)) out[k] = '[redacted]';
-    else if (SECRET_KEYS.test(k)) out[k] = '[secret]';
+    const normalizedKey = k.replace(/[_-]/g, '');
+    if (PII_KEYS.test(normalizedKey)) out[k] = '[redacted]';
+    else if (SECRET_KEYS.test(normalizedKey)) out[k] = '[secret]';
     else out[k] = scrub(descriptor.value, depth + 1);
   }
   return out;

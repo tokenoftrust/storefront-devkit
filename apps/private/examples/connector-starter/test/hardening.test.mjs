@@ -127,6 +127,17 @@ test('logger redacts compound PII and credential keys while retaining diagnostic
   assert.equal(records[0].code, 'provider_error');
 });
 
+test('logger redacts name suffixes and address, birth, network and credential key families', (t) => {
+  const keys = ['firstName', 'lastName', 'fullName', 'customerName', 'contactName', 'displayName', 'given_name', 'family_name', 'DISPLAY-NAME', 'zip', 'zipCode', 'street', 'dob', 'dateOfBirth', 'ip', 'ipAddress', 'IP_ADDRESS', 'sessionId', 'session_id', 'SESSION-ID', 'accessKey', 'access_key', 'ACCESS-KEY'];
+  const fields = Object.fromEntries(keys.map((key) => [key, 'SYNTHETIC_PRIVATE_VALUE']));
+  const records = capture(t, () => log('fixture', { nested: [fields], status: 422, count: 2, code: 'provider_error' }));
+  assert.doesNotMatch(JSON.stringify(records), /SYNTHETIC_PRIVATE_VALUE/);
+  for (const key of keys) assert.match(records[0].nested[0][key], /^\[(redacted|secret)\]$/, `unsafe key: ${key}`);
+  assert.equal(records[0].status, 422);
+  assert.equal(records[0].count, 2);
+  assert.equal(records[0].code, 'provider_error');
+});
+
 test('logger never invokes serialization hooks, getters or array overrides', (t) => {
   let callbacks = 0;
   const unsafe = () => { callbacks++; return 'SYNTHETIC_PRIVATE_VALUE'; };
