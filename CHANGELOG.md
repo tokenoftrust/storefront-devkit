@@ -4,6 +4,11 @@ All notable changes to the Storefront Devkit. Format loosely follows Keep a Chan
 
 ## Unreleased
 
+### Private app field selection and additional data (concept)
+- Define bounded positive `fields` selectors, endpoint allowlists and non-projectable Contact Vault data.
+- Declare flat app-namespaced `additional_data` schemas, ownership and validation limits with deterministic refusal codes.
+- Generate projection-safe TypeScript responses while preserving existing no-fields calls and vendored-only distribution.
+
 ### Connector kit 1.3.0
 - Generate typed `commerce`, `catalog`, `apps`, `exports` and `attribution` namespaces from the public OpenAPI contract, with compiler and generation-drift checks.
 - Bind preview routing to the selected store surface, preserve validated diagnostic references, and add a bounded SSE response parser.

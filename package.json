@@ -17,6 +17,7 @@
     "check:fast": "npm run generate:check && npm run check:types && node --test packages/connector-kit/test/*.test.js apps/private/examples/connector-starter/test/hardening.test.mjs"
   },
   "devDependencies": {
+    "ajv": "^8.20.0",
     "typescript": "7.0.2",
     "yaml": "2.9.1"
   }

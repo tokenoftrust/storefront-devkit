@@ -94,7 +94,7 @@ test('generator derives changed parameters, nested schemas and operation routing
   const generated = generate(stringify(contract));
   assert.match(generated['generated.d.ts'], /"requiredFilter": "new-filter"/);
   assert.match(generated['generated.d.ts'], /"generationProbe": Array<\(number \| null\)>/);
-  assert.match(generated['generated.d.ts'], /readonly listCatalogProducts: \(input:/);
+  assert.match(generated['generated.d.ts'], /readonly listCatalogProducts: (?:\{ )?\(input:/);
   const module = await import(`data:text/javascript;base64,${Buffer.from(generated['generated.js']).toString('base64')}`);
   const calls = [];
   const ns = module.createNamespaces({ request: async (request) => { calls.push(request); return {}; } });

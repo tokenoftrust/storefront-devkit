@@ -241,6 +241,32 @@
         }
       }
     },
+    "additional_data": {
+      "description": "Optional planned declarations for the authenticated app namespace (immutable manifest id). Namespace ownership is not configurable. Persist by tenant, stage, resource type/id and app namespace; install authorization is checked separately. Flat optional scalar fields only. No Contact Vault PII, secrets or compliance overrides. Undeclared resource writes are refused; unknown namespaces are refused before value validation. The platform validates serialized UTF-8 bytes, depth, and installed field schemas before side effects, without coercion or dropping fields.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "maxProperties": 3,
+      "x-tot-additional-data": {
+        "maturity": "concept",
+        "maxProperties": 32,
+        "maxKeyLength": 64,
+        "maxStringLength": 1024,
+        "maxBytes": 16384,
+        "maxDepth": 1
+      },
+      "properties": {
+        "orders": {
+          "$ref": "#/$defs/AdditionalDataDeclaration"
+        },
+        "fulfillment": {
+          "$ref": "#/$defs/AdditionalDataDeclaration"
+        },
+        "catalog": {
+          "$ref": "#/$defs/AdditionalDataDeclaration"
+        }
+      }
+    },
     "clientAuth": {
       "description": "Optional. Declares that the app authenticates to the token endpoint with an RFC 7523 private_key_jwt assertion signed by one of these public keys, never a client secret. Give the keys inline (`jwks`) or as an https URL the platform fetches (`jwksUri`), exactly one. Staging a production candidate reads the keys from here when the request names none.",
       "type": "object",
@@ -281,6 +307,95 @@
           "properties": {
             "method": { "const": "private_key_jwt" },
             "jwksUri": { "type": "string", "format": "uri", "pattern": "^https://", "maxLength": 2048 }
+          }
+        }
+      ]
+    }
+  }
+,
+  "$defs": {
+    "AdditionalDataDeclaration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "additionalProperties",
+        "maxProperties",
+        "properties"
+      ],
+      "properties": {
+        "type": {
+          "const": "object"
+        },
+        "additionalProperties": {
+          "const": false
+        },
+        "maxProperties": {
+          "const": 32
+        },
+        "properties": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 32,
+          "propertyNames": {
+            "pattern": "^(?!constructor$|prototype$|__proto__$)[A-Za-z][A-Za-z0-9_]{0,63}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/AdditionalDataField"
+          }
+        }
+      }
+    },
+    "AdditionalDataField": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "maxLength"
+          ],
+          "properties": {
+            "type": {
+              "const": "string"
+            },
+            "maxLength": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1024
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "minimum",
+            "maximum"
+          ],
+          "properties": {
+            "type": {
+              "const": "number"
+            },
+            "minimum": {
+              "const": -1000000000000
+            },
+            "maximum": {
+              "const": 1000000000000
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "const": "boolean"
+            }
           }
         }
       ]

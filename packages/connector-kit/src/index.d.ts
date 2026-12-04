@@ -1,5 +1,10 @@
-import type { ApiNamespaces } from './generated.js';
+import type { ApiNamespaces, ContractSchemas } from './generated.js';
 export type { ApiNamespaces, ContractSchemas, ContractOperations } from './generated.js';
+
+/** Planned projection and app-owned extension wire types, generated from the contract. */
+export type FieldsQuery = ContractSchemas['FieldsQuery'];
+export type AdditionalData = ContractSchemas['AdditionalData'];
+export type AdditionalDataValue = ContractSchemas['AdditionalDataValue'];
 export function createNamespaces(api: Pick<ApiClient, 'request'>): ApiNamespaces;
 
 export interface SseOptions {

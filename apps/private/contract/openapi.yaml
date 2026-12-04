@@ -44,6 +44,70 @@ servers:
   - url: https://tot-preview.tokenoftrust.store/api/apps/v1
     description: Shared preview gateway (stage preview, env test)
 
+x-tot-field-projection:
+  maturity: concept
+  maxFields: 64
+  maxLength: 2048
+  maxRelationDepth: 2
+  contactVaultProjectable: false
+  validationErrorCode: fields_invalid
+  description: >
+    Planned opt-in capability; existing alpha operations retain their maturity. Do not
+    assume a host implements fields until this capability is advertised as alpha.
+    fields = path *("," path); path = segment *("." segment). Positive selection only:
+    no wildcard, +/- prefix, alias, bracket, array index, whitespace or empty segment.
+    Segments are case-sensitive ASCII identifiers, 1..64 characters, beginning with a
+    letter; constructor, prototype and __proto__ are reserved at every depth.
+    Decode the query once using standard URL query decoding; malformed percent escapes
+    or UTF-8, a second fields parameter, empty value, duplicate paths, reserved segments,
+    length >2048 or count >64 fail with 400 fields_invalid. A path has at most two dots
+    (relation depth 2, root depth 0); deeper input fails with 400 fields_invalid.
+    After authentication and tenant/stage/scope checks, validate syntax and bounds, then
+    match every path against the operation's exact allowedFields. Unknown, disallowed,
+    and PII paths all fail with 403 fields_not_allowed; never reveal which path failed.
+    Errors use fixed messages without echoing field names, namespaces, values or payloads.
+    Invalid input rejects the entire request before reading relations; never silently drop
+    selectors. No implicit relation traversal or expansion is permitted. Depth counts
+    object/array property edges; arrays are traversed uniformly without numeric indexes.
+    fields can only narrow the already authorized minimized entity, never widen it.
+    Omission returns the existing full minimized shape. Selection omits unselected entity
+    leaves, retains ancestor objects and array order, and omits absent optional leaves.
+    List envelopes and pagination metadata remain unchanged. Selecting additional_data
+    returns only the caller's app namespace as one opaque leaf; it cannot be traversed.
+    Contact Vault PII is non-projectable regardless of installed scopes: no contact,
+    recipient, address, phone, email, identity or credential relation can be selected.
+    Dedicated consent-gated readFulfillmentRecipient and readCustomerMarketingContact
+    remain available under their own rules and explicitly do not accept fields.
+    Only listOrders, getOrder, listFulfillmentAssignments, listCatalogProducts and
+    getCatalogProduct accept fields; all other operations must reject it with fields_invalid.
+x-tot-additional-data:
+  maturity: concept
+  maxProperties: 32
+  maxKeyLength: 64
+  maxStringLength: 1024
+  maxBytes: 16384
+  maxDepth: 1
+  description: >
+    Planned, optional resource extension. Keys are immutable manifest app ids, never
+    caller-selected namespaces. Persistence is isolated by (tenant, stage, resource type,
+    resource id, app namespace); reinstall does not rename or orphan the app namespace.
+    A live authenticated install and the operation's existing scope/ownership checks are
+    independent authorization preconditions. Neither a manifest nor additional_data grants
+    a new route or write scope. Reads expose only the caller's namespace; another app's
+    namespace is never returned, enumerated or accepted, even in fields.
+    Each namespace value is a flat object, depth 1, of at most 32 declared scalar fields.
+    Its JSON UTF-8 encoding is at most 16384 bytes. Keys are at most 64 ASCII characters;
+    strings at most 1024 characters, numbers finite in [-1000000000000,1000000000000],
+    booleans allowed; arrays, nested objects and null are forbidden. The optional manifest
+    additional_data declaration defines closed schemas per orders, fulfillment and catalog.
+    All fields are optional. An omitted declaration permits no additional_data writes.
+    Validate against the installed manifest before any side effect, without coercion,
+    truncation, defaults or dropping unknown properties. Invalid schema/value/size returns
+    400 additional_data_invalid; unowned namespace returns 403 additional_data_namespace_denied
+    before value validation, without disclosing whether the namespace exists.
+    Never store Contact Vault PII, secrets or compliance decisions in additional_data;
+    this extension cannot override core fields, consent, checkout or compliance obligations.
+
 tags:
   - name: oauth
     description: OAuth2 token endpoint for the client-credentials grant.
@@ -156,6 +220,11 @@ paths:
       x-tot-maturity: alpha
       tags: [catalog]
       operationId: listCatalogProducts
+      x-tot-field-projection:
+        maxRelationDepth: 2
+        allowedFields: ["id","handle","title","status","vendor","productType","tags","priceRange.min","priceRange.max","priceRange.currency","updatedAt","regulatedCategory","ageThreshold","restrictedStates","inStock","additional_data"]
+        defaultResponse: '#/components/schemas/ProductList'
+        projectedResponse: '#/components/schemas/ProjectedProductList'
       summary: List published catalog products
       x-requiredScope: catalog:read
       description: >
@@ -166,6 +235,7 @@ paths:
         last-write-wins KV increments; returns 429 with `Retry-After`, and fails closed with
         503 when KV is unavailable).
       parameters:
+        - $ref: '#/components/parameters/Fields'
         - $ref: '#/components/parameters/Traceparent'
         - name: collection
           in: query
@@ -201,7 +271,10 @@ paths:
             traceparent: { $ref: '#/components/headers/Traceparent' }
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/ProductList' }
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/ProductList'
+                  - $ref: '#/components/schemas/ProjectedProductList'
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -213,10 +286,16 @@ paths:
       x-tot-maturity: alpha
       tags: [catalog]
       operationId: getCatalogProduct
+      x-tot-field-projection:
+        maxRelationDepth: 2
+        allowedFields: ["id","handle","title","status","vendor","productType","tags","priceRange.min","priceRange.max","priceRange.currency","updatedAt","regulatedCategory","ageThreshold","restrictedStates","inStock","additional_data"]
+        defaultResponse: '#/components/schemas/Product'
+        projectedResponse: '#/components/schemas/ProjectedProduct'
       summary: Read one published product by handle
       x-requiredScope: catalog:read
       description: Requires scope `catalog:read`.
       parameters:
+        - $ref: '#/components/parameters/Fields'
         - $ref: '#/components/parameters/Traceparent'
         - name: handle
           in: path
@@ -230,7 +309,11 @@ paths:
             traceparent: { $ref: '#/components/headers/Traceparent' }
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Product' }
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Product'
+                  - $ref: '#/components/schemas/ProjectedProduct'
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -240,6 +323,11 @@ paths:
       x-tot-maturity: alpha
       tags: [orders]
       operationId: listOrders
+      x-tot-field-projection:
+        maxRelationDepth: 2
+        allowedFields: ["id","status","currency","customerHash","subtotal","total","lineItems.sku","lineItems.handle","lineItems.quantity","lineItems.lineTotal","createdAt","fulfilledAt","shippingStateCode","verifiedAdultAttested","invoice.invoiceNumber","invoice.quoteId","invoice.settlementMode","invoice.settlementStatus","invoice.netTermsDays","invoice.dueAt","invoice.settledAt","invoice.externalAccountingRef","additional_data"]
+        defaultResponse: '#/components/schemas/OrderList'
+        projectedResponse: '#/components/schemas/ProjectedOrderList'
       summary: List minimal orders
       x-requiredScope: orders:read-minimal
       description: >
@@ -263,6 +351,7 @@ paths:
         orders. A stage or env mismatch answers 403 `stage_mismatch`. Orders backed by a manual
         invoice appear in both stages and carry the `invoice` object.
       parameters:
+        - $ref: '#/components/parameters/Fields'
         - $ref: '#/components/parameters/Traceparent'
         - name: status
           in: query
@@ -294,7 +383,10 @@ paths:
             traceparent: { $ref: '#/components/headers/Traceparent' }
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/OrderList' }
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/OrderList'
+                  - $ref: '#/components/schemas/ProjectedOrderList'
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -349,6 +441,11 @@ paths:
       x-tot-maturity: alpha
       tags: [orders]
       operationId: getOrder
+      x-tot-field-projection:
+        maxRelationDepth: 2
+        allowedFields: ["id","status","currency","customerHash","subtotal","total","lineItems.sku","lineItems.handle","lineItems.quantity","lineItems.lineTotal","createdAt","fulfilledAt","shippingStateCode","verifiedAdultAttested","invoice.invoiceNumber","invoice.quoteId","invoice.settlementMode","invoice.settlementStatus","invoice.netTermsDays","invoice.dueAt","invoice.settledAt","invoice.externalAccountingRef","additional_data"]
+        defaultResponse: '#/components/schemas/Order'
+        projectedResponse: '#/components/schemas/ProjectedOrder'
       summary: Read one minimal order
       x-requiredScope: orders:read-minimal
       description: >
@@ -357,6 +454,7 @@ paths:
         mismatch answers 403 `stage_mismatch`. An order backed by a manual invoice resolves in
         both stages and carries the `invoice` object.
       parameters:
+        - $ref: '#/components/parameters/Fields'
         - $ref: '#/components/parameters/Traceparent'
         - name: id
           in: path
@@ -370,7 +468,11 @@ paths:
             traceparent: { $ref: '#/components/headers/Traceparent' }
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Order' }
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Order'
+                  - $ref: '#/components/schemas/ProjectedOrder'
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -1238,6 +1340,11 @@ paths:
       x-tot-maturity: alpha
       tags: [fulfillment]
       operationId: listFulfillmentAssignments
+      x-tot-field-projection:
+        maxRelationDepth: 2
+        allowedFields: ["assignmentId","orderId","stage","eventVersion","assignedAt","purchaseId","lineItems.sku","lineItems.handle","lineItems.quantity","locationId","allowedCarriers","adultSignatureRequired","lines.lineId","lines.sku","lines.handle","lines.locationId","lines.quantity","lines.shipped","lines.cancelled","lines.remaining","additional_data"]
+        defaultResponse: '#/components/schemas/FulfillmentAssignmentList'
+        projectedResponse: '#/components/schemas/ProjectedFulfillmentAssignmentList'
       summary: Reconciliation read of this install's active fulfillment assignments
       x-requiredScope: fulfillment:process
       description: >
@@ -1257,6 +1364,7 @@ paths:
         customer identity. Response is `cache-control: no-store`. A `tenant`, `tenantId` or
         `stage` query parameter answers 403 `denied`.
       parameters:
+        - $ref: '#/components/parameters/Fields'
         - $ref: '#/components/parameters/Traceparent'
         - name: cursor
           in: query
@@ -1275,7 +1383,11 @@ paths:
             traceparent: { $ref: '#/components/headers/Traceparent' }
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/FulfillmentAssignmentList' }
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/FulfillmentAssignmentList'
+                  - $ref: '#/components/schemas/ProjectedFulfillmentAssignmentList'
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/FulfillmentRefused' }
         '403': { $ref: '#/components/responses/FulfillmentRefused' }
         '409': { $ref: '#/components/responses/FulfillmentRefused' }
@@ -2778,6 +2890,12 @@ components:
         Not the app JWT.
 
   parameters:
+    Fields:
+      name: fields
+      in: query
+      required: false
+      description: Positive-only entity projection; see x-tot-field-projection for validation and authorization.
+      schema: { $ref: '#/components/schemas/FieldsQuery' }
     Traceparent:
       name: traceparent
       in: header
@@ -3024,6 +3142,398 @@ components:
           schema: { $ref: '#/components/schemas/ExportRefusal' }
 
   schemas:
+    FieldsQuery:
+      type: string
+      minLength: 1
+      maxLength: 2048
+      pattern: ^(?!constructor(?:[.,]|$)|prototype(?:[.,]|$)|__proto__(?:[.,]|$))[A-Za-z][A-Za-z0-9_]{0,63}(?:\.(?!constructor(?:[.,]|$)|prototype(?:[.,]|$)|__proto__(?:[.,]|$))[A-Za-z][A-Za-z0-9_]{0,63}){0,2}(?:,(?!constructor(?:[.,]|$)|prototype(?:[.,]|$)|__proto__(?:[.,]|$))[A-Za-z][A-Za-z0-9_]{0,63}(?:\.(?!constructor(?:[.,]|$)|prototype(?:[.,]|$)|__proto__(?:[.,]|$))[A-Za-z][A-Za-z0-9_]{0,63}){0,2}){0,63}$
+    AdditionalDataValue:
+      type: object
+      maxProperties: 32
+      propertyNames:
+        pattern: ^(?!constructor$|prototype$|__proto__$)[A-Za-z][A-Za-z0-9_]{0,63}$
+      additionalProperties:
+        oneOf:
+          - type: string
+            maxLength: 1024
+          - type: number
+            minimum: -1000000000000
+            maximum: 1000000000000
+          - type: boolean
+    AdditionalData:
+      type: object
+      maxProperties: 1
+      description: Only the authenticated app id namespace, checked against its installed declaration; see
+        x-tot-additional-data.
+      propertyNames:
+        pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
+        maxLength: 128
+      additionalProperties:
+        $ref: "#/components/schemas/AdditionalDataValue"
+    ProjectedProduct:
+      type: object
+      description: Selected Product leaves only. No required entity fields when fields is present; envelope metadata
+        is not projected.
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        handle:
+          type: string
+        title:
+          type: string
+        status:
+          type: string
+          enum:
+            - active
+            - draft
+            - archived
+        vendor:
+          type: string
+        productType:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        priceRange:
+          type: object
+          additionalProperties: false
+          properties:
+            min:
+              type: number
+            max:
+              type: number
+            currency:
+              type: string
+              description: ISO 4217.
+        updatedAt:
+          type: string
+          format: date-time
+        regulatedCategory:
+          type:
+            - string
+            - "null"
+          enum:
+            - ends
+            - e-liquid
+            - other-nicotine
+            - accessory
+            - none
+            - null
+          description: >
+            The product's regulated category as the store's compliance profile classifies it (`ends` electronic
+            nicotine delivery system, `e-liquid`, `other-nicotine`, `accessory`, or `none` for a product that is
+            not regulated). `null` when the store has recorded no classification for the product; it is never a
+            guess.
+        ageThreshold:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+          description: >
+            Minimum purchase age, in years, that checkout verification enforces for this product (for example 21).
+            `null` when the product is not regulated or the store enforces no age verification.
+        restrictedStates:
+          type: array
+          description: >
+            Two-letter US state codes this product cannot be shipped to, sorted and deduplicated: the product's
+            own no-ship list plus the store-wide no-ship states that apply to regulated products. Empty when none
+            are recorded. Destination-dependent rules (flavor bans, per-product ship-to allowlists) are not
+            listed.
+          items:
+            type: string
+            pattern: ^[A-Z]{2}$
+        inStock:
+          type: boolean
+          description: >
+            True when at least one variant is available, as the catalog records it. Per-sku quantities and ledger
+            readings are on `GET /inventory`.
+        additional_data: { $ref: '#/components/schemas/AdditionalData' }
+    ProjectedOrder:
+      type: object
+      description: Selected Order leaves only. No required entity fields when fields is present; envelope metadata
+        is not projected.
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum:
+            - created
+            - fulfilled
+            - cancelled
+        currency:
+          type: string
+        customerHash:
+          type: string
+          description: >
+            Opaque customer hash, stable per (tenant, app-install-id): consistent within this app install but not
+            comparable across apps on the same tenant. Not reversible to PII.
+        subtotal:
+          type: number
+        total:
+          type: number
+        lineItems:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              sku:
+                type: string
+              handle:
+                type: string
+                description: >
+                  Handle of the catalog product the sku belongs to, resolved from the tenant's catalog at the
+                  routed stage. Omitted when the sku resolves to no product or to more than one.
+              quantity:
+                type: integer
+                minimum: 1
+              lineTotal:
+                type: number
+        createdAt:
+          type: string
+          format: date-time
+        fulfilledAt:
+          type: string
+          format: date-time
+        shippingStateCode:
+          type: string
+          pattern: ^[A-Z0-9]{1,3}$
+          description: >
+            The ship-to region's ISO 3166-2 subdivision code (the part after the country, e.g. `TX`). Absent when
+            the order records no ship-to region. Never a street, city or postal code.
+        verifiedAdultAttested:
+          type: boolean
+          description: >
+            True only when the order's age verification evidence is fresh at checkout. False when verification was
+            not required, not computed, stale or absent. Carries no date of birth or identity document.
+        invoice:
+          type: object
+          description: >
+            Present only on orders backed by a manual invoice, in both stages. Carries no customer identity, no
+            purchase-order number, no notes and no settlement reference. Drafts are never exposed.
+          additionalProperties: false
+          properties:
+            invoiceNumber:
+              type: string
+              pattern: ^INV-[0-9]{6,}$
+              description: The invoice number; durable per tenant and stage.
+            quoteId:
+              type: string
+              pattern: ^bq_[0-9a-f]{32}$
+              description: The quote the invoice was issued from, when there is one.
+            settlementMode:
+              type: string
+              enum:
+                - net_terms
+                - offline_transfer
+                - foxy_pay_link
+            settlementStatus:
+              type: string
+              enum:
+                - issued
+                - paid
+                - voided
+            netTermsDays:
+              type: integer
+              minimum: 0
+            dueAt:
+              type: string
+              format: date-time
+            settledAt:
+              type: string
+              format: date-time
+            externalAccountingRef:
+              type: string
+              pattern: ^[A-Za-z0-9._:-]{1,128}$
+              description: The reference an accounting connector recorded for the invoice; absent until one is recorded.
+        additional_data: { $ref: '#/components/schemas/AdditionalData' }
+    ProjectedFulfillmentAssignment:
+      type: object
+      description: Selected FulfillmentAssignment leaves only. No required entity fields when fields is present;
+        envelope metadata is not projected.
+      additionalProperties: false
+      properties:
+        assignmentId:
+          type: string
+        orderId:
+          type: string
+        stage:
+          type: string
+          enum:
+            - preview
+            - publication
+        eventVersion:
+          type: integer
+          minimum: 0
+          description: The order event version eligibility was recomputed at.
+        assignedAt:
+          type: string
+          format: date-time
+        purchaseId:
+          type: string
+          description: >
+            The platform purchase id for this order's whole-order label. The processor reports every label outcome
+            and the handoff under this id.
+        lineItems:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              sku:
+                type: string
+              handle:
+                type: string
+                description: Catalog product handle for the sku, as on `Order.lineItems`; omitted when unresolvable.
+              quantity:
+                type: integer
+                minimum: 1
+        locationId:
+          type: string
+          pattern: ^(?:\*|[A-Za-z0-9._:-]{1,128})$
+          description: The processor-config location the assignment was routed through; `*` is the tenant's catch-all
+            processor.
+        allowedCarriers:
+          type: array
+          items:
+            type: string
+            description: >
+              Closed set of canonical uppercase carrier codes, one per `CarrierProfile` in the platform carrier
+              catalog. Input is trimmed and uppercased before comparison; any other value answers 400 malformed. A
+              code in the tenant's prohibited set (current policy or the order's label-intent snapshot), a carrier
+              that is not `pactEligible` for a tenant whose compliance enables PACT, or a carrier without
+              adult-signature support where the tenant requires it answers 409 carrier-prohibited.
+            enum:
+              - UPS
+              - FEDEX
+              - USPS
+              - DHL
+              - ONTRAC
+              - LSO
+              - BETTER_TRUCKS
+              - GLS_US
+              - SPEE_DEE
+              - STAT_OVERNIGHT
+          description: Carriers this order may ship with, after the tenant's and the order's prohibited carriers.
+        adultSignatureRequired:
+          type: boolean
+          description: A shipment needs `adultSignature` `accepted`.
+        lines:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            description: One assignment line. `remaining` is `quantity` minus `shipped` minus `cancelled`.
+            additionalProperties: false
+            properties:
+              lineId:
+                type: string
+              sku:
+                type: string
+              handle:
+                type: string
+                description: Catalog product handle for the sku, as on `Order.lineItems`; omitted when unresolvable.
+              locationId:
+                type: string
+              quantity:
+                type: integer
+                minimum: 1
+              shipped:
+                type: integer
+                minimum: 0
+              cancelled:
+                type: integer
+                minimum: 0
+              remaining:
+                type: integer
+                minimum: 0
+        additional_data: { $ref: '#/components/schemas/AdditionalData' }
+    ProjectedProductList:
+      type: object
+      additionalProperties: false
+      required:
+        - products
+        - page
+        - pageSize
+        - total
+      properties:
+        products:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/ProjectedProduct"
+        page:
+          type: integer
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
+        nextCursor:
+          type:
+            - string
+            - "null"
+          description: Opaque keyset cursor for the next page, or null on the final page.
+    ProjectedOrderList:
+      type: object
+      additionalProperties: false
+      required:
+        - orders
+        - page
+        - pageSize
+        - total
+      properties:
+        orders:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/ProjectedOrder"
+        page:
+          type: integer
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type:
+            - integer
+            - "null"
+          minimum: 0
+          description: Exact count of matching orders, or null when the live scan was cut short (never an undercount).
+        truncated:
+          type: boolean
+          description: Present and true only when more than 500 live orders changed since `updatedSince` and the excess
+            was not fetched; the result may be incomplete.
+        nextCursor:
+          type:
+            - string
+            - "null"
+          description: Opaque keyset cursor for the next page (also returned when a live scan is cut short, so paging
+            continues past the scan limit), or null on the final page.
+    ProjectedFulfillmentAssignmentList:
+      type: object
+      additionalProperties: false
+      required:
+        - assignments
+      properties:
+        assignments:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/ProjectedFulfillmentAssignment"
+        nextCursor:
+          type: string
+          description: Absent on the last page.
+
     Error:
       type: object
       additionalProperties: false
@@ -3130,6 +3640,7 @@ components:
       additionalProperties: false
       required: [id, handle, title, status, priceRange, regulatedCategory, ageThreshold, restrictedStates, inStock]
       properties:
+        additional_data: { $ref: '#/components/schemas/AdditionalData' }
         id: { type: string }
         handle: { type: string }
         title: { type: string }
@@ -3293,6 +3804,7 @@ components:
       additionalProperties: false
       required: [id, status, currency, customerHash, createdAt]
       properties:
+        additional_data: { $ref: '#/components/schemas/AdditionalData' }
         id: { type: string }
         status: { type: string, enum: [created, fulfilled, cancelled] }
         currency: { type: string }
@@ -4181,6 +4693,7 @@ components:
       required:
         [assignmentId, orderId, stage, eventVersion, assignedAt, purchaseId, lineItems, locationId, allowedCarriers, adultSignatureRequired, lines]
       properties:
+        additional_data: { $ref: '#/components/schemas/AdditionalData' }
         assignmentId: { type: string }
         orderId: { type: string }
         stage: { type: string, enum: [preview, publication] }

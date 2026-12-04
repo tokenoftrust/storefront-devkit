@@ -16,6 +16,38 @@
       "retryable": false
     },
     {
+      "code": "additional_data_invalid",
+      "statuses": [
+        400
+      ],
+      "surfaces": [
+        "getCatalogProduct",
+        "getOrder",
+        "listCatalogProducts",
+        "listFulfillmentAssignments",
+        "listOrders"
+      ],
+      "cause": "The declaration or value violates its closed installed schema, scalar types, depth or byte limits.",
+      "remediation": "Declare the resource schema and submit only bounded declared scalar fields without PII.",
+      "retryable": false
+    },
+    {
+      "code": "additional_data_namespace_denied",
+      "statuses": [
+        403
+      ],
+      "surfaces": [
+        "getCatalogProduct",
+        "getOrder",
+        "listCatalogProducts",
+        "listFulfillmentAssignments",
+        "listOrders"
+      ],
+      "cause": "The supplied namespace is not owned by the authenticated app; existence is not disclosed.",
+      "remediation": "Use only the immutable manifest app id namespace for this tenant and stage.",
+      "retryable": false
+    },
+    {
       "code": "adult-signature",
       "statuses": [
         409
@@ -421,6 +453,38 @@
       "cause": "The export job has not completed yet.",
       "remediation": "Wait for the export.completed event or poll getExport until completed, then request the download.",
       "retryable": true
+    },
+    {
+      "code": "fields_invalid",
+      "statuses": [
+        400
+      ],
+      "surfaces": [
+        "getCatalogProduct",
+        "getOrder",
+        "listCatalogProducts",
+        "listFulfillmentAssignments",
+        "listOrders"
+      ],
+      "cause": "Malformed, repeated, duplicate, reserved, oversized, over-depth or unsupported fields query.",
+      "remediation": "Use one bounded positive selector list on a projection-enabled operation.",
+      "retryable": false
+    },
+    {
+      "code": "fields_not_allowed",
+      "statuses": [
+        403
+      ],
+      "surfaces": [
+        "getCatalogProduct",
+        "getOrder",
+        "listCatalogProducts",
+        "listFulfillmentAssignments",
+        "listOrders"
+      ],
+      "cause": "At least one selector is unknown, disallowed or non-projectable; the response does not identify which.",
+      "remediation": "Use only the operation allowlist; Contact Vault data requires its dedicated consent-gated read.",
+      "retryable": false
     },
     {
       "code": "idempotency-conflict",
