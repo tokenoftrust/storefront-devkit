@@ -1,5 +1,5 @@
 // Generated from apps/private/contract/openapi.yaml (1.8.0). Do not edit.
-// Source SHA-256: 1cd3194efb6c8928fdf748d6b6c0036b5514373cd879a8a03c6c64bd7a7632ae
+// Source SHA-256: ce480927c9133d6aacb229343302c81168f64a2e34a03ceda6a32fbb331d5437
 // Regenerate: npm run generate
 
 const definitions = [

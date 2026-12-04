@@ -199,7 +199,7 @@ test('negative fixtures detect removal of string bounds and prototype protection
 test('projection and additional_data refusals have deterministic status codes and documentation', () => {
   const catalog = JSON.parse(read('error-codes.json'));
   const docs = readFileSync(new URL('../../../apps/private/error-codes.md', import.meta.url), 'utf8');
-  for (const [code, status] of Object.entries({ fields_invalid: 400, fields_depth_exceeded: 400,
+  for (const [code, status] of Object.entries({ fields_invalid: 400,
     fields_not_allowed: 403, additional_data_invalid: 400, additional_data_namespace_denied: 403 })) {
     const entry = catalog.codes.find((candidate) => candidate.code === code);
     assert.ok(entry, `missing refusal: ${code}`);
@@ -207,4 +207,11 @@ test('projection and additional_data refusals have deterministic status codes an
     assert.equal(entry.retryable, false, code);
     assert.ok(docs.includes(`\`${code}\``), `missing documented refusal: ${code}`);
   }
+});
+
+test('all schema-level query failures including depth use the same deterministic code', () => {
+  const validate = new Ajv2020({ strict: false }).compile(contract.components.schemas.FieldsQuery);
+  assert.equal(validate('a.b.c.d'), false);
+  assert.equal(contract['x-tot-field-projection'].validationErrorCode, 'fields_invalid');
+  assert.ok(!JSON.parse(read("error-codes.json")).codes.some(({ code }) => code === 'fields_depth_exceeded'));
 });

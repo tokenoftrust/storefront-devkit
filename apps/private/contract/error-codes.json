@@ -455,22 +455,6 @@
       "retryable": true
     },
     {
-      "code": "fields_depth_exceeded",
-      "statuses": [
-        400
-      ],
-      "surfaces": [
-        "getCatalogProduct",
-        "getOrder",
-        "listCatalogProducts",
-        "listFulfillmentAssignments",
-        "listOrders"
-      ],
-      "cause": "A fields path exceeds the maximum relation depth of two.",
-      "remediation": "Use documented leaf paths no deeper than two relation edges.",
-      "retryable": false
-    },
-    {
       "code": "fields_invalid",
       "statuses": [
         400
@@ -482,7 +466,7 @@
         "listFulfillmentAssignments",
         "listOrders"
       ],
-      "cause": "Malformed, repeated, duplicate, reserved, oversized or unsupported fields query.",
+      "cause": "Malformed, repeated, duplicate, reserved, oversized, over-depth or unsupported fields query.",
       "remediation": "Use one bounded positive selector list on a projection-enabled operation.",
       "retryable": false
     },

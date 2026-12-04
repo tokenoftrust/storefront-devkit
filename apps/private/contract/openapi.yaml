@@ -50,6 +50,7 @@ x-tot-field-projection:
   maxLength: 2048
   maxRelationDepth: 2
   contactVaultProjectable: false
+  validationErrorCode: fields_invalid
   description: >
     Planned opt-in capability; existing alpha operations retain their maturity. Do not
     assume a host implements fields until this capability is advertised as alpha.
@@ -60,7 +61,7 @@ x-tot-field-projection:
     Decode the query once using standard URL query decoding; malformed percent escapes
     or UTF-8, a second fields parameter, empty value, duplicate paths, reserved segments,
     length >2048 or count >64 fail with 400 fields_invalid. A path has at most two dots
-    (relation depth 2, root depth 0); deeper input fails with 400 fields_depth_exceeded.
+    (relation depth 2, root depth 0); deeper input fails with 400 fields_invalid.
     After authentication and tenant/stage/scope checks, validate syntax and bounds, then
     match every path against the operation's exact allowedFields. Unknown, disallowed,
     and PII paths all fail with 403 fields_not_allowed; never reveal which path failed.
