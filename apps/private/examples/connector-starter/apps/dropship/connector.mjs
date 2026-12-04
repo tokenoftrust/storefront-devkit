@@ -183,7 +183,7 @@ export function providerClient(base) {
     const res = await fetch(`${base}${path}`, { method, redirect: 'manual', headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
     if (res.status >= 300 && res.status < 400) throw Object.assign(new Error('provider redirect refused'), { code: 'provider_redirect', status: res.status });
     const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw Object.assign(new Error('provider request refused'), { code: 'provider_error', status: res.status });
+    if (!res.ok) throw Object.assign(new Error(`provider request refused (${res.status})`), { code: 'provider_error', status: res.status });
     return json;
   };
 }

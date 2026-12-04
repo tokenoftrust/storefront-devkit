@@ -39,13 +39,17 @@ for (const [name, createClient] of Object.entries(clients)) {
   });
 
   test(`${name}: failed provider responses never enter exception prose`, async (t) => {
-    t.mock.method(globalThis, 'fetch', async () => Response.json({ Message: 'REMOTE_PRIVATE_PROSE', error: 'REMOTE_PRIVATE_PROSE' }, { status: 422 }));
-    await assert.rejects(createClient('https://provider.example')('POST', '/fixture', {}), (err) => {
-      assert.equal(err.code, 'provider_error');
-      assert.equal(err.status, 422);
-      assert.doesNotMatch(err.message, /REMOTE_PRIVATE_PROSE/);
-      return true;
-    });
+    let status;
+    t.mock.method(globalThis, 'fetch', async () => Response.json({ Message: 'REMOTE_PRIVATE_PROSE', error: 'REMOTE_PRIVATE_PROSE' }, { status }));
+    for (status of [409, 422]) {
+      await assert.rejects(createClient('https://provider.example')('POST', '/fixture', {}), (err) => {
+        assert.equal(err.code, 'provider_error');
+        assert.equal(err.status, status);
+        assert.equal(err.message, `provider request refused (${status})`);
+        assert.doesNotMatch(err.message, /REMOTE_PRIVATE_PROSE/);
+        return true;
+      });
+    }
   });
 }
 
