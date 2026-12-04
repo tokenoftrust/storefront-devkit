@@ -1,5 +1,5 @@
 // Generated from apps/private/contract/openapi.yaml (1.8.0). Do not edit.
-// Source SHA-256: 00cd2b2665c4fc3183f48cac1ea2c30a6fa3a1b024f02bf0fc2774f60ec54b3e
+// Source SHA-256: 1cd3194efb6c8928fdf748d6b6c0036b5514373cd879a8a03c6c64bd7a7632ae
 // Regenerate: npm run generate
 import type { ApiClient, ApiReadOptions, ApiWriteOptions, ApiResponse } from './index.js';
 
@@ -13,6 +13,8 @@ export interface ContractSchemas {
   "AccountingFeedPage": { "limit": number; "nextCursor": (string | null); };
   "AccountingSettlement": { "settlementId": string; "currency": string; "grossMinor": number; "feeMinor": number; "netMinor": number; "entryCount": number; "settledAt": string; "updatedAt": string; };
   "AccountingSettlementList": { "settlements": Array<ContractSchemas["AccountingSettlement"]>; "page": ContractSchemas["AccountingFeedPage"]; };
+  "AdditionalData": { [key: string]: ContractSchemas["AdditionalDataValue"]; };
+  "AdditionalDataValue": { [key: string]: (string | number | boolean); };
   "AppInstall": { "appId": string; "appVersion": string; "installId": string; "tenant": string; "env": "development" | "test" | "sandbox" | "production"; "status": "active" | "suspended"; "scopes": Array<"catalog:read" | "orders:read-minimal" | "orders:read-holds" | "orders:webhook" | "orders:write-accounting-ref" | "customers:read-minimal" | "inventory:read" | "inventory:write" | "purchasing:read" | "purchasing:write" | "proposal-events:read" | "reports:read" | "attribution:write" | "widgets:launch" | "fulfillment:process" | "orders:read-recipient" | "accounting:read-ledger" | "accounting:write-ref" | "attribution:manage-codes" | "attribution:read" | "customers:read-marketing-contact" | "customers:write-marketing-consent" | "exports:create" | "exports:read">; "widgetPlacements"?: Array<{ "placement": "product.aside" | "home.section" | "global.footer"; "endpoint": string; "title"?: string; }>; };
   "AppShipmentView": { "orderId": string; "version": number; "label": "none" | "intent" | "purchased" | "printed" | "UNKNOWN" | "void_requested" | "voided"; "handoff": "none" | "handed_off" | "unknown"; "purchaseId": string; "carrier"?: ContractSchemas["CarrierCode"]; "tracking"?: { "number": string; "url": string; }; };
   "AssignmentExceptionView": { "assignmentId": string; "exceptionId": string; "code": string; };
@@ -38,7 +40,8 @@ export interface ContractSchemas {
   "ExportJobAccepted": { "exportId": string; "dataset": ContractSchemas["ExportDataset"]; "format": "ndjson" | "csv"; "status": "queued"; "schemaVersion": "1"; "createdAt": string; };
   "ExportJobCreate": { "dataset": ContractSchemas["ExportDataset"]; "format": "ndjson" | "csv"; "compression"?: "gzip" | "none"; "from"?: string; "to"?: string; "updatedSince"?: string; };
   "ExportJobList": { "exports": Array<ContractSchemas["ExportJob"]>; };
-  "FulfillmentAssignment": { "assignmentId": string; "orderId": string; "stage": "preview" | "publication"; "eventVersion": number; "assignedAt": string; "purchaseId": string; "lineItems": Array<{ "sku": string; "handle"?: string; "quantity": number; }>; "locationId": string; "allowedCarriers": Array<ContractSchemas["CarrierCode"]>; "adultSignatureRequired": boolean; "lines": Array<ContractSchemas["AssignmentReadLine"]>; };
+  "FieldsQuery": string;
+  "FulfillmentAssignment": { "additional_data"?: ContractSchemas["AdditionalData"]; "assignmentId": string; "orderId": string; "stage": "preview" | "publication"; "eventVersion": number; "assignedAt": string; "purchaseId": string; "lineItems": Array<{ "sku": string; "handle"?: string; "quantity": number; }>; "locationId": string; "allowedCarriers": Array<ContractSchemas["CarrierCode"]>; "adultSignatureRequired": boolean; "lines": Array<ContractSchemas["AssignmentReadLine"]>; };
   "FulfillmentAssignmentList": { "assignments": Array<ContractSchemas["FulfillmentAssignment"]>; "nextCursor"?: string; };
   "FulfillmentRecipient": { "orderId": string; "name"?: string; "company"?: string; "line1": string; "line2"?: string; "city": string; "region"?: string; "postalCode"?: string; "country": string; };
   "HandoffEvidence": { "kind": "handoff"; "assignmentId": string; "purchaseId": string; "carrier": ContractSchemas["CarrierCode"]; "expectedVersion"?: number; };
@@ -60,7 +63,7 @@ export interface ContractSchemas {
   "MarketingConsentState": "subscribed" | "unsubscribed" | "none";
   "MarketingContact": { "customerHash": string; "email"?: string; "phoneE164"?: string; "emailConsent": ContractSchemas["MarketingConsentState"]; "smsConsent": ContractSchemas["MarketingConsentState"]; "emailOptInAt"?: string; "smsOptInAt"?: string; };
   "MarketingOptOutWrite": { "channel": "email" | "sms" | "all"; "reason": "unsubscribe" | "hard_bounce" | "spam_complaint" | "carrier_stop"; "occurredAt": string; };
-  "Order": { "id": string; "status": "created" | "fulfilled" | "cancelled"; "currency": string; "customerHash": string; "subtotal"?: number; "total"?: number; "lineItems"?: Array<{ "sku": string; "handle"?: string; "quantity": number; "lineTotal"?: number; }>; "createdAt": string; "fulfilledAt"?: string; "shippingStateCode"?: string; "verifiedAdultAttested"?: boolean; "invoice"?: { "invoiceNumber": string; "quoteId"?: string; "settlementMode": "net_terms" | "offline_transfer" | "foxy_pay_link"; "settlementStatus": "issued" | "paid" | "voided"; "netTermsDays"?: number; "dueAt"?: string; "settledAt"?: string; "externalAccountingRef"?: string; }; };
+  "Order": { "additional_data"?: ContractSchemas["AdditionalData"]; "id": string; "status": "created" | "fulfilled" | "cancelled"; "currency": string; "customerHash": string; "subtotal"?: number; "total"?: number; "lineItems"?: Array<{ "sku": string; "handle"?: string; "quantity": number; "lineTotal"?: number; }>; "createdAt": string; "fulfilledAt"?: string; "shippingStateCode"?: string; "verifiedAdultAttested"?: boolean; "invoice"?: { "invoiceNumber": string; "quoteId"?: string; "settlementMode": "net_terms" | "offline_transfer" | "foxy_pay_link"; "settlementStatus": "issued" | "paid" | "voided"; "netTermsDays"?: number; "dueAt"?: string; "settledAt"?: string; "externalAccountingRef"?: string; }; };
   "OrderAccountingRefReceipt": { "orderId": string; "invoiceNumber": string; "externalAccountingRef": string; };
   "OrderAccountingRefWrite": { "externalAccountingRef": string; };
   "OrderAttributionContext": { "orderId": string; "status": "paid" | "cancelled" | "refunded"; "currency": string; "customerHash": string; "isFirstOrderForInstall": boolean; "commissionableSubtotalMinor": number; "excludedExciseMinor": number; "excludedSalesTaxMinor": number; "excludedShippingAndFeesMinor": number; "lineItems": Array<{ "sku": string; "handle"?: string; "quantity": number; "commissionableLineMinor": number; }>; "click": ({ "clickId": (string | null); "affiliateRef": (string | null); "sub1": (string | null); "sub2": (string | null); } | null); "paidAt": string; };
@@ -68,8 +71,14 @@ export interface ContractSchemas {
   "OrderHold": { "ref": string; "placedAt": (string | null); "currency": string; "itemCount": (number | null); "lineCount": (number | null); "discountCount": number; "payment": "authorized" | "captured" | "refunded" | "unknown"; "fulfillment": "unfulfilled" | "ready_to_ship" | "hold_review_required" | "completed" | "unknown"; "held": true; "holdReason": "payment_capture" | "evidence_review" | "ship_to_address" | "manual_review" | "age_verification_hold" | "verification_unknown" | "contact_retention_expired" | "contact_erased" | "other"; "amounts": { "total": null; "subtotal": null; "shipping": null; "estimatedTax": null; "taxesAndFees": null; "discount": null; }; };
   "OrderHoldList": { "state": "complete" | "partial"; "asOf": (string | null); "stage": "preview" | "publication" | null; "coverage": { "pagesRead": number; "pagesAvailable": (number | null); }; "unreadableOrders": number; "orders": Array<ContractSchemas["OrderHold"]>; "page": { "limit": number; "nextCursor": (string | null); }; };
   "OrderList": { "orders": Array<ContractSchemas["Order"]>; "page": number; "pageSize": number; "total": (number | null); "truncated"?: boolean; "nextCursor"?: (string | null); };
-  "Product": { "id": string; "handle": string; "title": string; "status": "active" | "draft" | "archived"; "vendor"?: string; "productType"?: string; "tags"?: Array<string>; "priceRange": { "min": number; "max": number; "currency": string; }; "updatedAt"?: string; "regulatedCategory": "ends" | "e-liquid" | "other-nicotine" | "accessory" | "none" | null; "ageThreshold": (number | null); "restrictedStates": Array<string>; "inStock": boolean; };
+  "Product": { "additional_data"?: ContractSchemas["AdditionalData"]; "id": string; "handle": string; "title": string; "status": "active" | "draft" | "archived"; "vendor"?: string; "productType"?: string; "tags"?: Array<string>; "priceRange": { "min": number; "max": number; "currency": string; }; "updatedAt"?: string; "regulatedCategory": "ends" | "e-liquid" | "other-nicotine" | "accessory" | "none" | null; "ageThreshold": (number | null); "restrictedStates": Array<string>; "inStock": boolean; };
   "ProductList": { "products": Array<ContractSchemas["Product"]>; "page": number; "pageSize": number; "total": number; "nextCursor"?: (string | null); };
+  "ProjectedFulfillmentAssignment": { "assignmentId"?: string; "orderId"?: string; "stage"?: "preview" | "publication"; "eventVersion"?: number; "assignedAt"?: string; "purchaseId"?: string; "lineItems"?: Array<{ "sku"?: string; "handle"?: string; "quantity"?: number; }>; "locationId"?: string; "allowedCarriers"?: Array<"UPS" | "FEDEX" | "USPS" | "DHL" | "ONTRAC" | "LSO" | "BETTER_TRUCKS" | "GLS_US" | "SPEE_DEE" | "STAT_OVERNIGHT">; "adultSignatureRequired"?: boolean; "lines"?: Array<{ "lineId"?: string; "sku"?: string; "handle"?: string; "locationId"?: string; "quantity"?: number; "shipped"?: number; "cancelled"?: number; "remaining"?: number; }>; "additional_data"?: ContractSchemas["AdditionalData"]; };
+  "ProjectedFulfillmentAssignmentList": { "assignments": Array<ContractSchemas["ProjectedFulfillmentAssignment"]>; "nextCursor"?: string; };
+  "ProjectedOrder": { "id"?: string; "status"?: "created" | "fulfilled" | "cancelled"; "currency"?: string; "customerHash"?: string; "subtotal"?: number; "total"?: number; "lineItems"?: Array<{ "sku"?: string; "handle"?: string; "quantity"?: number; "lineTotal"?: number; }>; "createdAt"?: string; "fulfilledAt"?: string; "shippingStateCode"?: string; "verifiedAdultAttested"?: boolean; "invoice"?: { "invoiceNumber"?: string; "quoteId"?: string; "settlementMode"?: "net_terms" | "offline_transfer" | "foxy_pay_link"; "settlementStatus"?: "issued" | "paid" | "voided"; "netTermsDays"?: number; "dueAt"?: string; "settledAt"?: string; "externalAccountingRef"?: string; }; "additional_data"?: ContractSchemas["AdditionalData"]; };
+  "ProjectedOrderList": { "orders": Array<ContractSchemas["ProjectedOrder"]>; "page": number; "pageSize": number; "total": (number | null); "truncated"?: boolean; "nextCursor"?: (string | null); };
+  "ProjectedProduct": { "id"?: string; "handle"?: string; "title"?: string; "status"?: "active" | "draft" | "archived"; "vendor"?: string; "productType"?: string; "tags"?: Array<string>; "priceRange"?: { "min"?: number; "max"?: number; "currency"?: string; }; "updatedAt"?: string; "regulatedCategory"?: "ends" | "e-liquid" | "other-nicotine" | "accessory" | "none" | null; "ageThreshold"?: (number | null); "restrictedStates"?: Array<string>; "inStock"?: boolean; "additional_data"?: ContractSchemas["AdditionalData"]; };
+  "ProjectedProductList": { "products": Array<ContractSchemas["ProjectedProduct"]>; "page": number; "pageSize": number; "total": number; "nextCursor"?: (string | null); };
   "PurchaseOrder": { "poId": string; "poNumber": number; "supplierId": string; "status": ContractSchemas["PurchaseOrderStatus"]; "locationId": string; "currency": string; "expectedAt": (string | null); "note": (string | null); "version": number; "createdAt": string; "updatedAt": string; "closedAt": (string | null); "lines": Array<ContractSchemas["PurchaseOrderLine"]>; };
   "PurchaseOrderCreate": { "supplierId": string; "locationId": string; "expectedAt"?: (string | null); "note"?: (string | null); "lines": Array<ContractSchemas["PurchaseOrderLineWrite"]>; };
   "PurchaseOrderLine": { "lineNo": number; "sku": string; "orderedQty": number; "receivedQty": number; "unitCostMinor": number; };
@@ -101,11 +110,11 @@ export interface ContractSchemas {
 export interface ContractOperations {
   "getAppInstall": { input: Omit<ApiReadOptions, 'query'> & { path?: never; query?: never; body?: never }; response: ContractSchemas["AppInstall"] };
   "getInstallHealth": { input: Omit<ApiReadOptions, 'query'> & { path?: never; query?: never; body?: never }; response: ContractSchemas["InstallHealth"] };
-  "listCatalogProducts": { input: Omit<ApiReadOptions, 'query'> & { path?: never; query?: { "collection"?: string; "q"?: string; "cursor"?: string; "updatedSince"?: string; "limit"?: number; "page"?: number; "pageSize"?: number; }; body?: never }; response: ContractSchemas["ProductList"] };
-  "getCatalogProduct": { input: Omit<ApiReadOptions, 'query'> & { path: { "handle": string; }; query?: never; body?: never }; response: ContractSchemas["Product"] };
-  "listOrders": { input: Omit<ApiReadOptions, 'query'> & { path?: never; query?: { "status"?: "created" | "fulfilled" | "cancelled"; "cursor"?: string; "updatedSince"?: string; "limit"?: number; "page"?: number; "pageSize"?: number; }; body?: never }; response: ContractSchemas["OrderList"] };
+  "listCatalogProducts": { input: Omit<ApiReadOptions, 'query'> & { path?: never; query?: { "fields"?: ContractSchemas["FieldsQuery"]; "collection"?: string; "q"?: string; "cursor"?: string; "updatedSince"?: string; "limit"?: number; "page"?: number; "pageSize"?: number; }; body?: never }; response: (ContractSchemas["ProductList"] | ContractSchemas["ProjectedProductList"]) };
+  "getCatalogProduct": { input: Omit<ApiReadOptions, 'query'> & { path: { "handle": string; }; query?: { "fields"?: ContractSchemas["FieldsQuery"]; }; body?: never }; response: (ContractSchemas["Product"] | ContractSchemas["ProjectedProduct"]) };
+  "listOrders": { input: Omit<ApiReadOptions, 'query'> & { path?: never; query?: { "fields"?: ContractSchemas["FieldsQuery"]; "status"?: "created" | "fulfilled" | "cancelled"; "cursor"?: string; "updatedSince"?: string; "limit"?: number; "page"?: number; "pageSize"?: number; }; body?: never }; response: (ContractSchemas["OrderList"] | ContractSchemas["ProjectedOrderList"]) };
   "listOrderHolds": { input: Omit<ApiReadOptions, 'query'> & { path?: never; query?: { "limit"?: number; "cursor"?: string; }; body?: never }; response: ContractSchemas["OrderHoldList"] };
-  "getOrder": { input: Omit<ApiReadOptions, 'query'> & { path: { "id": string; }; query?: never; body?: never }; response: ContractSchemas["Order"] };
+  "getOrder": { input: Omit<ApiReadOptions, 'query'> & { path: { "id": string; }; query?: { "fields"?: ContractSchemas["FieldsQuery"]; }; body?: never }; response: (ContractSchemas["Order"] | ContractSchemas["ProjectedOrder"]) };
   "writeOrderAccountingRef": { input: Omit<ApiWriteOptions, 'query'> & { path: { "id": string; }; query?: never; body: ContractSchemas["OrderAccountingRefWrite"] }; response: ContractSchemas["OrderAccountingRefReceipt"] };
   "getOrderAttributionContext": { input: Omit<ApiReadOptions, 'query'> & { path: { "id": string; }; query?: never; body?: never }; response: ContractSchemas["OrderAttributionContext"] };
   "getOrderFinancialBreakdown": { input: Omit<ApiReadOptions, 'query'> & { path: { "id": string; }; query?: never; body?: never }; response: ContractSchemas["OrderFinancialBreakdown"] };
@@ -125,7 +134,7 @@ export interface ContractOperations {
   "suspendAttributionCode": { input: Omit<ApiWriteOptions, 'query'> & { path: { "code": string; }; query?: never; body: ContractSchemas["AttributionCodeSuspend"] }; response: ContractSchemas["AttributionCodeSuspension"] };
   "listWebhookDeliveries": { input: Omit<ApiReadOptions, 'query'> & { path?: never; query?: { "state"?: "delivered" | "retrying" | "dead-lettered"; }; body?: never }; response: ContractSchemas["DeliveryList"] };
   "replayWebhookDelivery": { input: Omit<ApiWriteOptions, 'query'> & { path: { "deliveryId": string; }; query?: never; body?: never }; response: ContractSchemas["Delivery"] };
-  "listFulfillmentAssignments": { input: Omit<ApiReadOptions, 'query'> & { path?: never; query?: { "cursor"?: string; "limit"?: number; }; body?: never }; response: ContractSchemas["FulfillmentAssignmentList"] };
+  "listFulfillmentAssignments": { input: Omit<ApiReadOptions, 'query'> & { path?: never; query?: { "fields"?: ContractSchemas["FieldsQuery"]; "cursor"?: string; "limit"?: number; }; body?: never }; response: (ContractSchemas["FulfillmentAssignmentList"] | ContractSchemas["ProjectedFulfillmentAssignmentList"]) };
   "listFulfillmentCarriers": { input: Omit<ApiReadOptions, 'query'> & { path?: never; query?: never; body?: never }; response: ContractSchemas["CarrierCatalog"] };
   "readFulfillmentRecipient": { input: Omit<ApiReadOptions, 'query'> & { path: { "orderId": string; }; query?: never; body?: never }; response: ContractSchemas["FulfillmentRecipient"] };
   "recordFulfillmentShipmentEvidence": { input: Omit<ApiWriteOptions, 'query'> & { path: { "orderId": string; }; query?: never; body: ContractSchemas["ShipmentEvidence"] }; response: ContractSchemas["AppShipmentView"] };
@@ -153,14 +162,17 @@ export interface ContractOperations {
   "createAssignmentException": { input: Omit<ApiWriteOptions, 'query'> & { path: { "assignmentId": string; }; query?: never; body: ContractSchemas["AssignmentExceptionWrite"] }; response: ContractSchemas["AssignmentExceptionView"] };
 }
 
+/** Internal no-projection overload input. */
+type WithoutFields<T extends { query?: unknown }> = T & { query?: { fields?: never } };
+
 export interface ApiNamespaces {
   readonly commerce: {
     /** GET /orders; alpha; scope: orders:read-minimal. */
-    readonly listOrders: (input?: ContractOperations["listOrders"]['input']) => Promise<ApiResponse<ContractOperations["listOrders"]['response']>>;
+    readonly listOrders: { (input?: WithoutFields<ContractOperations["listOrders"]['input']>): Promise<ApiResponse<ContractSchemas["OrderList"]>>; (input?: ContractOperations["listOrders"]['input']): Promise<ApiResponse<ContractOperations["listOrders"]['response']>>; };
     /** GET /orders/holds; alpha; scope: orders:read-holds. */
     readonly listOrderHolds: (input?: ContractOperations["listOrderHolds"]['input']) => Promise<ApiResponse<ContractOperations["listOrderHolds"]['response']>>;
     /** GET /orders/{id}; alpha; scope: orders:read-minimal. */
-    readonly getOrder: (input: ContractOperations["getOrder"]['input']) => Promise<ApiResponse<ContractOperations["getOrder"]['response']>>;
+    readonly getOrder: { (input: WithoutFields<ContractOperations["getOrder"]['input']>): Promise<ApiResponse<ContractSchemas["Order"]>>; (input: ContractOperations["getOrder"]['input']): Promise<ApiResponse<ContractOperations["getOrder"]['response']>>; };
     /** POST /orders/{id}/accounting-ref; alpha; scope: orders:write-accounting-ref. */
     readonly writeOrderAccountingRef: (input: ContractOperations["writeOrderAccountingRef"]['input']) => Promise<ApiResponse<ContractOperations["writeOrderAccountingRef"]['response']>>;
     /** GET /orders/{id}/financial-breakdown; alpha; scope: accounting:read-ledger. */
@@ -180,7 +192,7 @@ export interface ApiNamespaces {
     /** GET /reports/{reportId}; alpha; scope: reports:read. */
     readonly getReport: (input: ContractOperations["getReport"]['input']) => Promise<ApiResponse<ContractOperations["getReport"]['response']>>;
     /** GET /fulfillment/assignments; alpha; scope: fulfillment:process. */
-    readonly listFulfillmentAssignments: (input?: ContractOperations["listFulfillmentAssignments"]['input']) => Promise<ApiResponse<ContractOperations["listFulfillmentAssignments"]['response']>>;
+    readonly listFulfillmentAssignments: { (input?: WithoutFields<ContractOperations["listFulfillmentAssignments"]['input']>): Promise<ApiResponse<ContractSchemas["FulfillmentAssignmentList"]>>; (input?: ContractOperations["listFulfillmentAssignments"]['input']): Promise<ApiResponse<ContractOperations["listFulfillmentAssignments"]['response']>>; };
     /** GET /fulfillment/carriers; alpha; scope: fulfillment:process. */
     readonly listFulfillmentCarriers: (input?: ContractOperations["listFulfillmentCarriers"]['input']) => Promise<ApiResponse<ContractOperations["listFulfillmentCarriers"]['response']>>;
     /** GET /fulfillment/orders/{orderId}/recipient; alpha; scope: orders:read-recipient. */
@@ -234,9 +246,9 @@ export interface ApiNamespaces {
   };
   readonly catalog: {
     /** GET /catalog/products; alpha; scope: catalog:read. */
-    readonly listCatalogProducts: (input?: ContractOperations["listCatalogProducts"]['input']) => Promise<ApiResponse<ContractOperations["listCatalogProducts"]['response']>>;
+    readonly listCatalogProducts: { (input?: WithoutFields<ContractOperations["listCatalogProducts"]['input']>): Promise<ApiResponse<ContractSchemas["ProductList"]>>; (input?: ContractOperations["listCatalogProducts"]['input']): Promise<ApiResponse<ContractOperations["listCatalogProducts"]['response']>>; };
     /** GET /catalog/products/{handle}; alpha; scope: catalog:read. */
-    readonly getCatalogProduct: (input: ContractOperations["getCatalogProduct"]['input']) => Promise<ApiResponse<ContractOperations["getCatalogProduct"]['response']>>;
+    readonly getCatalogProduct: { (input: WithoutFields<ContractOperations["getCatalogProduct"]['input']>): Promise<ApiResponse<ContractSchemas["Product"]>>; (input: ContractOperations["getCatalogProduct"]['input']): Promise<ApiResponse<ContractOperations["getCatalogProduct"]['response']>>; };
   };
   readonly apps: {
     /** GET /app; alpha; scope: app token. */

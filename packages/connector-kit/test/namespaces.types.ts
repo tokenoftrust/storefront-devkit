@@ -48,3 +48,19 @@ await ns.commerce.getReport({ path: { reportId: 'unknown-report' } });
 // @ts-expect-error Purchased labels require their conditional evidence fields.
 const incompleteLabel: ContractSchemas['LabelOutcomeEvidence'] = { kind: 'label-outcome', assignmentId: 'assignment-sample', purchaseId: 'purchase-sample', outcome: 'purchased' };
 void wrongResponse; void incompleteLabel;
+
+// Projection never promises unselected fields; no-fields calls above stay required.
+const selected = await ns.catalog.getCatalogProduct({ path: { handle: 'sample' }, query: { fields: 'title' } });
+const selectedHandle: string | undefined = selected.body.handle;
+// @ts-expect-error Selection does not guarantee a handle.
+const guaranteedHandle: string = selected.body.handle;
+await ns.commerce.listOrders({ query: { fields: 'id,lineItems.sku' } });
+await ns.commerce.listFulfillmentAssignments({ query: { fields: 'assignmentId,additional_data' } });
+// @ts-expect-error fields is one query string, never an array.
+await ns.catalog.listCatalogProducts({ query: { fields: ['title'] } });
+// @ts-expect-error Dedicated PII reads do not accept projection.
+await ns.commerce.readFulfillmentRecipient({ path: { orderId: 'order-sample' }, query: { fields: 'name' } });
+const additional: import('../src/index.js').AdditionalData = { 'com.example.connector': { warehouse: 'north', priority: true, count: 3 } };
+// @ts-expect-error Flat scalar data cannot contain nested objects.
+const nestedAdditional: import('../src/index.js').AdditionalData = { 'com.example.connector': { nested: { enabled: true } } };
+void selectedHandle; void guaranteedHandle; void additional; void nestedAdditional;

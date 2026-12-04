@@ -133,3 +133,15 @@ Refusals a receiver returns to the platform sender, in verification order (`WEBH
 | `signature_missing` | 401 | webhook-receiver | Signature-Input or Signature header absent, or no sig1 member. | Verify both headers are forwarded unmodified. | no |
 | `unknown_key` | 401 | webhook-receiver | keyid is not in the published webhook_signing_keys. | Refetch tot-app-authorization-metadata once (keys rotate), rate-limited, then reject. | no |
 | `unsupported_alg` | 401 | webhook-receiver | alg is missing or not rsa-v1_5-sha256 or ed25519. | Reject; the platform signs with rsa-v1_5-sha256 or ed25519. | no |
+
+## Planned field projection and additional data
+
+These codes apply to the concept capabilities declared in the OpenAPI contract. Errors never echo selectors, namespaces or values.
+
+| Code | HTTP | Cause | Remedy |
+| --- | --- | --- | --- |
+| `fields_invalid` | 400 | Malformed, repeated, duplicate, reserved, oversized or unsupported fields query. | Use one bounded positive selector list on a projection-enabled operation. |
+| `fields_depth_exceeded` | 400 | A fields path exceeds the maximum relation depth of two. | Use documented leaf paths no deeper than two relation edges. |
+| `fields_not_allowed` | 403 | At least one selector is unknown, disallowed or non-projectable; the response does not identify which. | Use only the operation allowlist; Contact Vault data requires its dedicated consent-gated read. |
+| `additional_data_invalid` | 400 | The declaration or value violates its closed installed schema, scalar types, depth or byte limits. | Declare the resource schema and submit only bounded declared scalar fields without PII. |
+| `additional_data_namespace_denied` | 403 | The supplied namespace is not owned by the authenticated app; existence is not disclosed. | Use only the immutable manifest app id namespace for this tenant and stage. |
