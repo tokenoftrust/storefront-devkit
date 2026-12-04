@@ -26,6 +26,73 @@ published to a registry.
 
 Recipes and the app scaffold vendor the kit the same way.
 
+## Typed API namespaces
+
+`ApiClient` exposes `commerce`, `catalog`, `apps`, `exports`, and `attribution` namespaces.
+Methods retain the public contract's operation names and use the same authentication,
+idempotency, retry and error handling as `request()`:
+
+```js
+const product = await api.catalog.getCatalogProduct({ path: { handle: 'sample-product' } });
+const exported = await api.exports.createExport({
+  body: { dataset: 'catalog_products', format: 'csv' },
+  idempotencyKey: 'sample-export-0001',
+});
+```
+
+Path parameters go in `path`, filters in `query`, and JSON payloads in `body`.
+The generated declarations type required arguments, closed enums and success payloads.
+String formats and numeric bounds remain server-validated. Namespace methods cover the
+bearer app API; operator administration and OAuth use separate authentication surfaces.
+Report responses preserve either JSON or CSV according to the response content type.
+
+`npm run generate` regenerates `src/generated.js` and `src/generated.d.ts` from the
+canonical OpenAPI file. `npm run generate:check` rejects drift, and `npm run check:types`
+compiles positive and negative consumer examples. The generator's YAML parser and compiler
+are development dependencies only; copying `src/` still requires no runtime dependencies.
+
+## Preview routing
+
+Pass the actual preview surface as `origin`, with `stage: 'preview'`, to **both** clients.
+For a shared host, also pass `tenant` (or a single tenant path segment in `origin`).
+Alternatively, provide a bare `previewOrigin` override together with `stage: 'preview'`;
+the selected tenant is preserved. `previewOrigin` is refused for any other stage.
+
+```js
+const surface = { origin: 'https://preview.example.com', tenant: 'sample-store', stage: 'preview' };
+const auth = new ConnectorAuthClient({ ...surface, clientId, clientSecret });
+const api = new ApiClient({ ...surface, auth });
+```
+
+Preview uses the app's own credentials, with no operator preview token. The host determines
+the stage; a client option never overrides the server's stage wall. A test install belongs
+on preview and a production install on publication. The client rejects conflicting configured
+auth/API surfaces and makes its routing fields immutable. Create a separate auth/API pair
+for each store and stage so cached tokens remain isolated. A custom auth provider must
+supply a token for that selected surface; the server enforces the token's tenant and stage.
+
+## Bounded SSE responses
+
+`parseSse(response, options)` parses an existing `text/event-stream` response without fetching,
+retrying or reconnecting. It yields `{ data, event, id }`; JSON data can be parsed by the caller.
+
+```js
+import { parseSse } from './vendor/connector-kit/index.js';
+
+for await (const event of parseSse(response, { maxBytes: 1048576, maxEventBytes: 16384, maxEvents: 100, maxDurationMs: 10000, signal })) {
+  consume(event);
+}
+```
+
+Defaults are 8 MiB total input, 64 KiB per event, 1,000 events and 30 seconds.
+Caps must be positive safe integers, with ceilings of 64 MiB, 1 MiB, 1,000,000 events
+and one hour respectively. Total bytes include all input; event bytes include comments
+and unknown fields but exclude line endings. Incomplete events at EOF are discarded.
+Exceeding a cap throws `TransportError` (`sse_max_bytes`, `sse_max_event_bytes`,
+`sse_max_events` or `sse_timeout`). Abort, timeout, failure and consumer break cancel the body;
+the duration includes time paused by the consumer. Cancellation is initiated without awaiting
+an unresponsive underlying source. This helper does not imply that a particular API route streams.
+
 ## Quick start
 
 ```js
@@ -195,6 +262,9 @@ Every failure is a `ConnectorError` with `kind`, `code`, and when known `status`
 (`tot-request-id`), `retryable`, `retryAfterMs`, `holds` and, for a write, `idempotencyKey`.
 `ApiError` can also carry a validated `field`, inventory batch `index`, or conflict `reasons`.
 `message` is `kind:code (status)`. `toJSON()` returns the structured fields and excludes remote prose.
+An optional `diagnosticRef` retains a valid opaque `TOT-P…` or `TOT-L…` reference from
+`x-tot-diagnostic-ref`, `x-diagnostic-ref` or the error body; malformed values are discarded.
+The reference can be resolved at `/diag/<ref>` on the service, without copying remote error text.
 
 | Class | `kind` | `code` |
 |---|---|---|

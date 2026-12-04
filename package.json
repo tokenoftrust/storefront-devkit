@@ -2,12 +2,22 @@
   "name": "storefront-devkit",
   "private": true,
   "type": "module",
-  "description": "Repository checks for the Storefront Devkit. Node built-ins only; tools/ keeps its own browser-dependent suite.",
-  "engines": { "node": ">=24 <25" },
+  "description": "Repository checks and development tooling for the Storefront Devkit; vendored connector runtime has no dependencies.",
+  "engines": {
+    "node": ">=24 <25"
+  },
   "scripts": {
     "test": "npm run check",
-    "vendor":"node packages/connector-kit/scripts/vendor.mjs",
+    "vendor": "node packages/connector-kit/scripts/vendor.mjs",
     "vendor:check": "node packages/connector-kit/scripts/vendor.mjs --check",
-    "check": "node --test apps/private/samples/fulfillment-connector/test/*.test.js apps/private/examples/*/test/*.test.mjs apps/private/recipes/*/test/*.test.mjs packages/connector-kit/test/*.test.js"
+    "check": "npm run generate:check && npm run check:types && node --test apps/private/samples/fulfillment-connector/test/*.test.js apps/private/examples/*/test/*.test.mjs apps/private/recipes/*/test/*.test.mjs packages/connector-kit/test/*.test.js && npm run vendor:check",
+    "generate": "node packages/connector-kit/scripts/generate.mjs",
+    "generate:check": "node packages/connector-kit/scripts/generate.mjs --check",
+    "check:types": "tsc --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext packages/connector-kit/test/namespaces.types.ts",
+    "check:fast": "npm run generate:check && npm run check:types && node --test packages/connector-kit/test/*.test.js apps/private/examples/connector-starter/test/hardening.test.mjs"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2",
+    "yaml": "2.9.1"
   }
 }

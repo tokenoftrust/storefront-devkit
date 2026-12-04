@@ -23,6 +23,7 @@ import { deriveIdempotencyKey } from '../../vendor/connector-kit/index.js';
 import { log as defaultLog, logError } from '../../core/log.mjs';
 
 const TRACKING_URL = {
+  __proto__: null,
   UPS: (n) => `https://www.ups.com/track?tracknum=${n}`,
   FEDEX: (n) => `https://www.fedex.com/fedextrack/?trknbr=${n}`,
   USPS: (n) => `https://tools.usps.com/go/TrackConfirmAction?tLabels=${n}`,
@@ -134,7 +135,7 @@ export function createDropship({ tot, provider, store, log = defaultLog }) {
     }
     if (w.state === 'cancelled') return log('assignment.updated.after_cancel', { assignmentId: data.assignmentId, state: data.state });
     if (w.poId) {
-      const action = { held: 'hold', active: w.state === 'held' ? 'resume' : null, cancelled: 'cancel' }[data.state];
+      const action = { __proto__: null, held: 'hold', active: w.state === 'held' ? 'resume' : null, cancelled: 'cancel' }[data.state];
       if (action) await provider('POST', `/purchase_orders/${w.poId}/${action}`);
     }
     Object.assign(w, { state: data.state, eventVersion: data.eventVersion });
@@ -167,6 +168,7 @@ export function createDropship({ tot, provider, store, log = defaultLog }) {
   }
 
   const handlers = {
+    __proto__: null,
     'fulfillment.assignment.created': async () => void reconcile('webhook'),
     'fulfillment.assignment.updated': async (e) => onAssignmentUpdated(e.data),
     'order.partially_fulfilled': async (e) => log('order.partially_fulfilled.event', { data: e.data }),
@@ -178,9 +180,10 @@ export function createDropship({ tot, provider, store, log = defaultLog }) {
 
 export function providerClient(base) {
   return async function provider(method, path, body) {
-    const res = await fetch(`${base}${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    const res = await fetch(`${base}${path}`, { method, redirect: 'manual', headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    if (res.status >= 300 && res.status < 400) throw Object.assign(new Error('provider redirect refused'), { code: 'provider_redirect', status: res.status });
     const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw Object.assign(new Error(`provider ${method} ${path} -> ${res.status} ${json.error ?? ''}`), { code: 'provider_error', status: res.status });
+    if (!res.ok) throw Object.assign(new Error(`provider request refused (${res.status})`), { code: 'provider_error', status: res.status });
     return json;
   };
 }
