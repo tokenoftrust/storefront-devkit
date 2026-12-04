@@ -6,14 +6,14 @@ import { ApiClient, ConnectorAuthClient, ConnectorError } from '../src/index.js'
 const origin = 'https://live.example.com';
 const previewOrigin = 'https://preview.example.com';
 const diagnosticRef = 'TOT-P261204-K7M4QX';
-const authOptions = { origin, tenant: 'sample-store', clientId: 'fixture-client', clientSecret: 'fixture-secret' };
+const authOptions = { origin, tenant: 'sample-store', clientId: 'fixture-client', clientSecret: 'test_secret' };
 
 test('preview routing uses only app credentials on the selected tenant surface', async () => {
   const requests = [];
   const fetch = async (url, init) => {
     requests.push({ url, init });
     return init.method === 'POST'
-      ? Response.json({ access_token: 'preview-fixture', expires_in: 600 })
+      ? Response.json({ access_token: 'test_preview_token', expires_in: 600 })
       : Response.json({ items: [] });
   };
   const options = { ...authOptions, stage: 'preview', previewOrigin, fetch };
@@ -24,7 +24,7 @@ test('preview routing uses only app credentials on the selected tenant surface',
     `${previewOrigin}/sample-store/api/apps/oauth/token`,
     `${previewOrigin}/sample-store/api/apps/v1/orders`,
   ]);
-  assert.equal(requests[1].init.headers.authorization, 'Bearer preview-fixture');
+  assert.equal(requests[1].init.headers.authorization, 'Bearer test_preview_token');
   assert.ok(requests.every(r => r.init.redirect === 'manual'));
   assert.ok(requests.every(r => !r.url.includes('__preview')));
   assert.throws(() => { auth.tokenEndpoint = `${origin}/api/apps/oauth/token`; }, TypeError);
