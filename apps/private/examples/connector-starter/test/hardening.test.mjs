@@ -116,6 +116,50 @@ test('error logger accepts only bounded machine codes, never remote prose or obj
   assert.equal(records[5].error.code, 'error');
 });
 
+test('logger redacts compound PII and credential keys while retaining diagnostic scalars', (t) => {
+  const keys = ['customerEmail', 'emailAddress', 'phoneNumber', 'userIdentifier', 'recipientName', 'shipToAddress', 'ship_to', 'e-mail', 'postal_code', 'privateKey', 'private_key', 'Cookie', 'bearer', 'api-key', 'credential'];
+  const fields = Object.fromEntries(keys.map((key) => [key, 'SYNTHETIC_PRIVATE_VALUE']));
+  const records = capture(t, () => log('fixture', { nested: [fields], status: 422, count: 2, code: 'provider_error' }));
+  assert.doesNotMatch(JSON.stringify(records), /SYNTHETIC_PRIVATE_VALUE/);
+  for (const value of Object.values(records[0].nested[0])) assert.match(value, /^\[(redacted|secret)\]$/);
+  assert.equal(records[0].status, 422);
+  assert.equal(records[0].count, 2);
+  assert.equal(records[0].code, 'provider_error');
+});
+
+test('logger never invokes serialization hooks, getters or array overrides', (t) => {
+  let callbacks = 0;
+  const unsafe = () => { callbacks++; return 'SYNTHETIC_PRIVATE_VALUE'; };
+  const ownHook = { count: 1, toJSON: unsafe, fn: unsafe };
+  const inheritedHook = Object.assign(Object.create({ toJSON: unsafe }), { count: 2 });
+  const getter = Object.defineProperty({ count: 3 }, 'value', { enumerable: true, get: unsafe });
+  const getterHook = Object.defineProperty({ count: 4 }, 'toJSON', { enumerable: true, get: unsafe });
+  const array = [ownHook, inheritedHook, getter, getterHook, unsafe];
+  array.map = unsafe;
+  array.toJSON = unsafe;
+  const records = capture(t, () => {
+    log('fixture', { ownHook, inheritedHook, getter, getterHook, array, fn: unsafe });
+    logError('fixture', Object.assign(new Error('synthetic'), { code: 'provider_error' }), getter);
+  });
+  assert.equal(callbacks, 0, 'logging must not execute data callbacks');
+  assert.doesNotMatch(JSON.stringify(records), /SYNTHETIC_PRIVATE_VALUE/);
+  assert.equal(records[0].ownHook.count, 1);
+  assert.equal(records[0].inheritedHook.count, 2);
+  assert.equal(records[0].getter.count, 3);
+  assert.equal(Object.hasOwn(records[0], 'fn'), false);
+});
+
+test('logger reads error diagnostics without invoking accessor hooks', (t) => {
+  let callbacks = 0;
+  const err = {};
+  for (const key of ['code', 'status', 'requestId']) Object.defineProperty(err, key, {
+    get() { callbacks++; return 'SYNTHETIC_PRIVATE_VALUE'; },
+  });
+  const records = capture(t, () => logError('fixture', err));
+  assert.equal(callbacks, 0, 'diagnostic accessors must not run');
+  assert.equal(records[0].error.code, 'error');
+});
+
 test('provider and reason allowlists contain no inherited entries', () => {
   for (const mapping of [PROVIDER_TO_STOREFRONT, REASONS]) {
     assert.equal(Object.getPrototypeOf(mapping), null);
