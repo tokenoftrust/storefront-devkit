@@ -1,5 +1,5 @@
 // Generated from apps/private/contract/openapi.yaml (1.8.1). Do not edit.
-// Source SHA-256: e1247e04ea9334253126441658107847c1f3bd4a469123eccfe606852d315ddd
+// Source SHA-256: 817b0db6749de22f748b411bc7e05c552264de32e7a25a84a8843e68e80c8bfd
 // Regenerate: npm run generate
 import type { ApiClient, ApiReadOptions, ApiWriteOptions, ApiResponse } from './index.js';
 
