@@ -1,5 +1,6 @@
 // Shared closed-schema normalization, register-to-location resolution, and strict PII guard
 // for POST /api/apps/v1/inventory/pos-sync. Zero external dependencies, zero I/O.
+import { createHash } from 'node:crypto';
 
 export const POS_PROVIDERS = Object.freeze(['lightspeed', 'korona', 'clover', 'custom']);
 export const POS_ITEM_KINDS = Object.freeze(['sale', 'return', 'adjustment']);
@@ -355,6 +356,23 @@ export function buildClosedPosSyncPayload({
   return assertClosedPosSyncPayload(payload);
 }
 
+const CHUNK_ID_DOMAIN = 'pos-sync-chunk/v1';
+
+/**
+ * Derives a deterministic, bounded (<=128 char) chunk `externalTxId` from the full original
+ * `externalTxId` and 1-based part index, domain-separated from unchunked transaction ids.
+ */
+export function deriveChunkExternalTxId(cleanExternalTxId, partIndex) {
+  const digest = createHash('sha256')
+    .update(`${CHUNK_ID_DOMAIN}:${cleanExternalTxId}:${partIndex}`)
+    .digest('hex')
+    .slice(0, 32);
+  const suffix = `:p${partIndex}`;
+  const overhead = 5 + digest.length + suffix.length; // "chk:" + ":" + digest + suffix
+  const prefix = cleanExternalTxId.slice(0, Math.max(0, 128 - overhead));
+  return prefix ? `chk:${prefix}:${digest}${suffix}` : `chk:${digest}${suffix}`;
+}
+
 /**
  * Splits a large list of normalized POS items (>250) into deterministic closed-schema payloads.
  * Payloads with <= 250 items are returned as a 1-element array preserving the exact `externalTxId`.
@@ -380,13 +398,11 @@ export function buildChunkedPosSyncPayloads(base, rawItems, maxItems = MAX_BATCH
   const totalParts = Math.ceil(rawItems.length / maxItems);
   const payloads = [];
   for (let i = 0; i < totalParts; i++) {
-    const suffix = `:p${i + 1}`;
-    const trimmedBase = cleanExternalTxId.slice(0, 128 - suffix.length);
     const slice = rawItems.slice(i * maxItems, (i + 1) * maxItems);
     payloads.push(
       buildClosedPosSyncPayload({
         ...base,
-        externalTxId: `${trimmedBase}${suffix}`,
+        externalTxId: deriveChunkExternalTxId(cleanExternalTxId, i + 1),
         items: slice,
       }),
     );

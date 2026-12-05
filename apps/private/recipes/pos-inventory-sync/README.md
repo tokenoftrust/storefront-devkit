@@ -48,7 +48,7 @@ curl -sS -X POST "https://store.example.com/api/apps/v1/inventory/pos-sync" \
   }'
 ```
 
-- `items`: 1..250 items per request (batches with >250 items are split deterministically with `:p1`, `:p2` suffixes by `mapPosBatch`).
+- `items`: 1..250 items per request (batches with >250 items are split deterministically into bounded `chk:<prefix>:<sha256-32>:p<n>` chunk transaction ids derived from the full original `externalTxId` and part index by `mapPosBatch`).
 - Sign invariants: `sale` requires `quantityDelta < 0`, `return` requires `quantityDelta > 0`, `adjustment` requires non-zero integer `quantityDelta`.
 - `locationId` must reference an active declared location (`PUT /api/apps/v1/inventory/locations/{locationId}`).
 

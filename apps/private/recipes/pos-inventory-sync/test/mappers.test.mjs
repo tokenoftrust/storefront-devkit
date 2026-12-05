@@ -119,10 +119,12 @@ test('Lightspeed batch mapper normalizes { sales } batches and chunks >250 lines
     { registerToLocationMap: REGISTER_MAP },
   );
   assert.equal(chunked.length, 2);
-  assert.equal(chunked[0].externalTxId, 'ls-BULK-99:p1');
+  assert.match(chunked[0].externalTxId, /^chk:ls-BULK-99:[0-9a-f]{32}:p1$/);
   assert.equal(chunked[0].items.length, 250);
-  assert.equal(chunked[1].externalTxId, 'ls-BULK-99:p2');
+  assert.match(chunked[1].externalTxId, /^chk:ls-BULK-99:[0-9a-f]{32}:p2$/);
   assert.equal(chunked[1].items.length, 10);
+  assert.notEqual(chunked[0].externalTxId, 'ls-BULK-99:p1');
+  assert.notEqual(chunked[0].externalTxId, chunked[1].externalTxId);
   chunked.forEach(assertStrictlyClosedAndPiiFree);
 });
 

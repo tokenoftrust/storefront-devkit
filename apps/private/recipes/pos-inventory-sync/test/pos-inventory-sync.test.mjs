@@ -12,6 +12,7 @@ import {
   derivePosSyncIdempotencyKey,
   runSelfTest,
 } from '../index.mjs';
+import { buildChunkedPosSyncPayloads } from '../src/mappers/index.mjs';
 import { createTestWebhookSigner } from './support/signing.mjs';
 
 const loadFixture = (name) =>
@@ -231,4 +232,57 @@ test('createPosAuthClient signs private_key_jwt assertions offline via vendored 
   assert.equal(token, 'EXAMPLE_ACCESS_TOKEN');
   assert.match(capturedForm, /client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer/);
   assert.doesNotMatch(capturedForm, /client_secret=/);
+});
+
+test('chunked 128-char transaction ids sharing a 125-char prefix never collide, stay deterministic on retry, and stay domain-separated from unchunked ids', async () => {
+  const sharedPrefix = 'a'.repeat(125);
+  const txA = `${sharedPrefix}001`;
+  const txB = `${sharedPrefix}002`;
+  assert.equal(txA.length, 128);
+  assert.equal(txB.length, 128);
+
+  const items251 = Array.from({ length: 251 }, (_, i) => ({
+    sku: `SKU-${i + 1}`,
+    quantityDelta: -1,
+    kind: 'sale',
+  }));
+  const base = {
+    posProvider: 'lightspeed',
+    locationId: 'retail-flagship-mn',
+    occurredAt: '2026-12-04T18:00:00.000Z',
+  };
+
+  const chunksA1 = buildChunkedPosSyncPayloads({ ...base, externalTxId: txA }, items251);
+  const chunksA2 = buildChunkedPosSyncPayloads({ ...base, externalTxId: txA }, items251);
+  const chunksB = buildChunkedPosSyncPayloads({ ...base, externalTxId: txB }, items251);
+
+  assert.equal(chunksA1.length, 2);
+  assert.equal(chunksB.length, 2);
+  for (const chunk of [...chunksA1, ...chunksB]) {
+    assert.ok(chunk.externalTxId.length <= 128);
+    assert.match(chunk.externalTxId, /^chk:[A-Za-z0-9._:-]+:[0-9a-f]{32}:p[12]$/);
+  }
+
+  // Distinct 128-char transactions produce distinct chunk externalTxIds and distinct Idempotency-Keys
+  assert.notEqual(chunksA1[0].externalTxId, chunksB[0].externalTxId);
+  assert.notEqual(chunksA1[1].externalTxId, chunksB[1].externalTxId);
+  const keyA1 = await derivePosSyncIdempotencyKey({ tenant: 'acme', posProvider: 'lightspeed', externalTxId: chunksA1[0].externalTxId });
+  const keyB1 = await derivePosSyncIdempotencyKey({ tenant: 'acme', posProvider: 'lightspeed', externalTxId: chunksB[0].externalTxId });
+  assert.notEqual(keyA1, keyB1);
+
+  // Retrying the exact same transaction reproduces identical chunk ids and Idempotency-Keys
+  assert.equal(chunksA1[0].externalTxId, chunksA2[0].externalTxId);
+  assert.equal(chunksA1[1].externalTxId, chunksA2[1].externalTxId);
+  const keyA1Retry = await derivePosSyncIdempotencyKey({ tenant: 'acme', posProvider: 'lightspeed', externalTxId: chunksA2[0].externalTxId });
+  assert.equal(keyA1, keyA1Retry);
+
+  // Domain separation: unchunked id never collides with chunked id
+  const unchunked = buildChunkedPosSyncPayloads({ ...base, externalTxId: 'ls-tx-100' }, [items251[0]]);
+  const chunkedSameBase = buildChunkedPosSyncPayloads({ ...base, externalTxId: 'ls-tx-100' }, items251);
+  assert.equal(unchunked[0].externalTxId, 'ls-tx-100');
+  assert.notEqual(unchunked[0].externalTxId, chunkedSameBase[0].externalTxId);
+  assert.notEqual(
+    await derivePosSyncIdempotencyKey({ tenant: 'acme', posProvider: 'lightspeed', externalTxId: unchunked[0].externalTxId }),
+    await derivePosSyncIdempotencyKey({ tenant: 'acme', posProvider: 'lightspeed', externalTxId: chunkedSameBase[0].externalTxId }),
+  );
 });

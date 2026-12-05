@@ -21,6 +21,7 @@ export {
   assertClosedPosSyncPayload,
   buildChunkedPosSyncPayloads,
   buildClosedPosSyncPayload,
+  deriveChunkExternalTxId,
   normalizeIdentifier,
   normalizeOccurredAt,
   normalizePosItem,
