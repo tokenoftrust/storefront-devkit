@@ -542,6 +542,12 @@ test('Clover real appId/merchants webhook notification adapter hydrates orders, 
       lineItems: { elements: [{ item: { sku: 'VAPE-POD-MINT-4PK' }, quantity: 1 }] },
     },
     {
+      id: 'LOCKED-UNPAID-1',
+      state: 'locked',
+      createdTime: 1796407200000,
+      lineItems: { elements: [{ item: { sku: 'VAPE-POD-MINT-4PK' }, quantity: 1 }] },
+    },
+    {
       id: 'AMBIGUOUS-ORD-1',
       createdTime: 1796407200000,
       lineItems: { elements: [{ item: { sku: 'VAPE-POD-MINT-4PK' }, quantity: 1 }] },

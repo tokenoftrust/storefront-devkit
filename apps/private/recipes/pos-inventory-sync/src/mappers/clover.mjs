@@ -4,9 +4,12 @@
 //    via bounded `parseCloverWebhookNotification` + `mapCloverNotification(..., { resolveOrder })`
 //    (or synchronous `hydratedOrders` lookup on `mapCloverWebhook`).
 //    Accepts Clover's documented single- and multi-letter entity tokens (e.g. O:, I:, IC:, IG:, C:, P:),
-//    skipping non-inventory tokens, requiring positive movement semantics (suppressing open, unpaid,
-//    voided, manual CREDITED, or ambiguous snapshots), preserving original sale legs independently of
-//    later `line.refunded` flags, and emitting returns only from explicit line-level/order-return evidence.
+//    skipping non-inventory tokens, requiring positively proven payment/refund movement semantics
+//    (never treating `state: "locked"` alone as paid; suppressing open, unpaid, voided, manual CREDITED
+//    without discrete refund records, and ambiguous snapshots), preserving original sale legs
+//    independently of later `line.refunded` flags, and requiring stable discrete refund record identity
+//    (`refunds[].{ id, lineItems }` or explicit `refundId` / trusted `order.refunded` event) so partial
+//    and cumulative refunds never collide or double-restock.
 // 2. Hydrated Clover order/refund/adjustment payloads and batch exports (`{ elements }`, `{ orders }`).
 // Normalizes Unix epoch-ms timestamps into strict ISO-8601 UTC and strips all shopper/cashier PII.
 import { createHash } from 'node:crypto';
@@ -27,6 +30,9 @@ import {
 const CLOVER_OBJECT_ID_RE = /^([A-Z]{1,4}):([A-Za-z0-9._:-]{1,120})$/;
 const CLOVER_EVENT_TYPES = new Set(['CREATE', 'UPDATE', 'DELETE']);
 const FINALIZED_SALE_PAYMENT_STATES = new Set(['PAID', 'REFUNDED', 'PARTIALLY_REFUNDED']);
+const TRUSTED_PAID_EVENTS = new Set(['order.paid']);
+const TRUSTED_REFUND_EVENTS = new Set(['order.refunded']);
+const TRUSTED_ADJUSTMENT_EVENTS = new Set(['inventory.adjusted']);
 const VOIDED_STATES = new Set(['voided', 'cancelled', 'canceled', 'deleted']);
 const DEFAULT_MAX_MERCHANTS = 50;
 const DEFAULT_MAX_EVENTS_PER_MERCHANT = 250;
@@ -48,11 +54,16 @@ function extractCloverRefundRecords(raw) {
   return list.filter((entry) => isPlainObject(entry));
 }
 
+function getDiscreteRefundRecordsWithLines(raw) {
+  return extractCloverRefundRecords(raw).filter(
+    (rec) => rec.id != null && String(rec.id).trim() !== '' && extractCloverLines(rec).length > 0,
+  );
+}
+
 function isCloverAdjustmentEvent(raw) {
   const eventType = String(raw?.eventType ?? raw?.type ?? '').toLowerCase();
   return (
-    eventType.includes('inventory') ||
-    eventType.includes('adjust') ||
+    TRUSTED_ADJUSTMENT_EVENTS.has(eventType) ||
     raw?.kind === 'adjustment' ||
     Array.isArray(raw?.adjustments)
   );
@@ -66,36 +77,22 @@ function isCloverVoided(raw) {
     raw?.voided === true ||
     VOIDED_STATES.has(state) ||
     paymentState === 'VOIDED' ||
-    eventType.includes('void') ||
-    eventType.includes('cancel')
+    eventType === 'order.voided' ||
+    eventType === 'order.cancelled'
   );
-}
-
-function hasExplicitLineReturnEvidence(raw) {
-  const refundRecords = extractCloverRefundRecords(raw);
-  if (refundRecords.some((rec) => rec.id != null && extractCloverLines(rec).length > 0)) {
-    return true;
-  }
-  return extractCloverLines(raw).some(
-    (line) => isPlainObject(line) && (line.refunded === true || line.kind === 'return'),
-  );
-}
-
-function hasExplicitWholeOrderReturnEvidence(raw) {
-  const eventType = String(raw?.eventType ?? raw?.type ?? '').toLowerCase();
-  const state = String(raw?.state ?? '').toLowerCase();
-  return raw?.refunded === true || state === 'refunded' || eventType.includes('refund') || eventType.includes('return');
 }
 
 /**
  * Positive movement-semantics guard for hydrated Clover orders/adjustments.
  * Admits ONLY:
- * - explicit inventory adjustments,
- * - non-voided orders with proven payment (`paymentState` in `PAID | REFUNDED | PARTIALLY_REFUNDED`), or
- * - non-voided explicit `order.paid` / `order.refunded` / `state: "locked" | "refunded"` payloads
- *   (when `paymentState` is omitted).
+ * - explicit inventory adjustments (`eventType: "inventory.adjusted"`, `kind: "adjustment"`, or `adjustments[]`),
+ * - non-voided orders with proven payment (`paymentState` in `PAID | REFUNDED | PARTIALLY_REFUNDED`),
+ * - non-voided `CREDITED` orders ONLY when backed by discrete `refunds[].{ id, lineItems }` records, or
+ * - non-voided trusted mapper events (`eventType: "order.paid"` or `eventType: "order.refunded"`)
+ *   when `paymentState` is omitted.
+ * Never treats `state: "locked"` alone as paid (Clover sets `locked` when line items are added).
  * Suppresses `open`, `OPEN`, `UNPAID`, `PARTIALLY_PAID`, `voided`, manual `CREDITED` without
- * line-level return evidence, and ambiguous snapshots with no finalized status.
+ * discrete refund records, and ambiguous snapshots.
  */
 export function isCloverOrderFinalized(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
@@ -104,21 +101,24 @@ export function isCloverOrderFinalized(raw) {
 
   const eventType = String(raw.eventType ?? raw.type ?? '').toLowerCase();
   const state = String(raw.state ?? '').toLowerCase();
-  const hasPaymentState = raw.paymentState !== undefined && raw.paymentState !== null && String(raw.paymentState).trim() !== '';
+  const hasPaymentState =
+    raw.paymentState !== undefined &&
+    raw.paymentState !== null &&
+    String(raw.paymentState).trim() !== '';
   const paymentState = hasPaymentState ? String(raw.paymentState).toUpperCase() : '';
 
   if (hasPaymentState) {
     if (paymentState === 'CREDITED') {
-      // Manual dollar credits do not move physical stock unless backed by explicit line-level returns.
-      return hasExplicitLineReturnEvidence(raw);
+      // Manual dollar credits do not move physical stock unless backed by discrete refund records.
+      return getDiscreteRefundRecordsWithLines(raw).length > 0;
     }
     return FINALIZED_SALE_PAYMENT_STATES.has(paymentState);
   }
 
-  // When paymentState is omitted, require an explicit positive finalized signal and never admit open orders.
+  // Without paymentState, accept ONLY explicit trusted mapper events (never state:"locked" alone).
   if (state === 'open') return false;
-  if (hasExplicitWholeOrderReturnEvidence(raw)) return true;
-  if (eventType.includes('paid') || state === 'locked') return true;
+  if (TRUSTED_PAID_EVENTS.has(eventType)) return true;
+  if (TRUSTED_REFUND_EVENTS.has(eventType)) return true;
   return false;
 }
 
@@ -247,14 +247,18 @@ function resolveCommonContext(raw, options = {}) {
 /**
  * Extracts one or more closed-schema movement specs from a hydrated Clover record using
  * positive movement semantics:
- * - Voided, open, unpaid, manual CREDITED (without line-level returns), and ambiguous snapshots -> `[]`.
+ * - Open, `locked`-without-paymentState, voided, manual `CREDITED` without discrete refund records,
+ *   and ambiguous snapshots -> `[]`.
  * - Explicit inventory adjustments -> `[adj]`.
- * - Finalized orders with discrete `refunds` records carrying line items -> `[sale, refund_1, ...]`
- *   where the `sale` leg is invariant to `line.refunded` flags so both paid-first and refund-first
- *   arrivals converge cleanly with zero 409 conflict and zero double-restock.
- * - Finalized orders with line-level `line.refunded === true` (and no discrete `refunds[]` lines)
- *   -> `[sale, refund(refunded lines only)]` (or `[refund]` for explicit standalone refund events).
- * - Plain `PAID` orders -> `[sale]`.
+ * - Finalized orders with discrete `refunds` records carrying `{ id, lineItems }` -> `[sale, refund_1, ...]`
+ *   where the `sale` leg is invariant to historical `line.refunded` flags so both paid-first and
+ *   refund-first arrivals converge cleanly with zero 409 conflict and zero double-restock.
+ * - Trusted standalone refund events (`eventType: "order.refunded"`) or whole-order refund snapshots
+ *   carrying an explicit `refundId` / `refund.id` -> `[refund]`.
+ * - Flag-only refunded snapshots (`PARTIALLY_REFUNDED` / `REFUNDED` or `line.refunded: true`) that
+ *   omit discrete refund movement identity (`refunds[].{ id, lineItems }` or `refundId`) fail closed
+ *   with `clover_refund_hydration_required` so cumulative flag updates never conflict or lose later items.
+ * - Plain `PAID` (or trusted `order.paid`) orders -> `[sale]`.
  */
 function extractCloverMovements(raw, options = {}) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -289,15 +293,14 @@ function extractCloverMovements(raw, options = {}) {
     ];
   }
 
+  const eventType = String(raw.eventType ?? raw.type ?? '').toLowerCase();
   const paymentState = String(raw.paymentState ?? '').toUpperCase();
   const refundRecords = extractCloverRefundRecords(raw);
-  const refundRecordsWithLines = refundRecords.filter(
-    (rec) => rec.id != null && extractCloverLines(rec).length > 0,
-  );
+  const refundRecordsWithLines = getDiscreteRefundRecordsWithLines(raw);
   const rawOrderLines = extractCloverLines(raw);
   const movements = [];
 
-  // 2. Discrete refund records carrying explicit line items
+  // 2. Discrete refund records carrying stable refund.id and explicit line items
   if (refundRecordsWithLines.length > 0) {
     // Preserve original sale leg independently of later `line.refunded` flags (except manual CREDITED).
     if (paymentState !== 'CREDITED' && rawOrderLines.length > 0) {
@@ -348,9 +351,13 @@ function extractCloverMovements(raw, options = {}) {
     return movements;
   }
 
-  // 3. Explicit standalone refund / whole-order return (no discrete refund records)
-  const explicitRefundId = raw.refundId ?? raw.refund?.id ?? (refundRecords.length === 1 ? refundRecords[0].id : undefined);
-  if (hasExplicitWholeOrderReturnEvidence(raw)) {
+  // 3. Explicit standalone refund event (trusted `order.refunded`) or explicit single `refundId`
+  const explicitRefundId =
+    raw.refundId ??
+    raw.refund?.id ??
+    (refundRecords.length === 1 && refundRecords[0].id != null ? refundRecords[0].id : undefined);
+  const isTrustedStandaloneRefund = TRUSTED_REFUND_EVENTS.has(eventType);
+  if (isTrustedStandaloneRefund || (explicitRefundId !== undefined && (raw.refunded === true || paymentState === 'REFUNDED' || paymentState === 'PARTIALLY_REFUNDED'))) {
     const returnItems = rawOrderLines.map(classifyCloverReturnLine).filter(Boolean);
     return [
       {
@@ -364,63 +371,32 @@ function extractCloverMovements(raw, options = {}) {
           }),
           ...(registerId !== undefined ? { registerId } : {}),
           locationId,
-          occurredAt: saleOccurredAt,
+          occurredAt: raw.modifiedTime ?? saleOccurredAt,
         },
         items: returnItems,
       },
     ];
   }
 
-  // 4. Line-level refunded flags without discrete refund records (e.g. PARTIALLY_REFUNDED / REFUNDED / CREDITED)
-  const flaggedReturnLines = rawOrderLines.filter(
+  // 4. Refuse flag-only refund snapshots lacking discrete refund movement identity (`refunds[].{ id, lineItems }`
+  //    or `refundId`). Mapping cumulative `line.refunded: true` flags onto one order-scoped key would conflict
+  //    when a second item is later refunded (losing the second item) or double-restock if keyed by timestamp.
+  const hasFlaggedReturnLine = rawOrderLines.some(
     (line) => isPlainObject(line) && (line.refunded === true || line.kind === 'return'),
   );
-  if (flaggedReturnLines.length > 0) {
-    if (paymentState !== 'CREDITED' && rawOrderLines.length > 0) {
-      const saleItems = rawOrderLines.map(classifyCloverSaleLine).filter(Boolean);
-      if (saleItems.length > 0) {
-        movements.push({
-          base: {
-            posProvider: 'clover',
-            externalTxId: deriveCloverMovementTxId({
-              merchantId: storeId,
-              movementKind: 'sale',
-              orderId: rawOrderId,
-            }),
-            ...(registerId !== undefined ? { registerId } : {}),
-            locationId,
-            occurredAt: saleOccurredAt,
-          },
-          items: saleItems,
-        });
-      }
-    }
-    const returnItems = flaggedReturnLines.map(classifyCloverReturnLine).filter(Boolean);
-    if (returnItems.length > 0) {
-      movements.push({
-        base: {
-          posProvider: 'clover',
-          externalTxId: deriveCloverMovementTxId({
-            merchantId: storeId,
-            movementKind: 'refund',
-            orderId: rawOrderId,
-            refundId: explicitRefundId,
-          }),
-          ...(registerId !== undefined ? { registerId } : {}),
-          locationId,
-          occurredAt: raw.modifiedTime ?? saleOccurredAt,
-        },
-        items: returnItems,
-      });
-    }
-    return movements;
+  if (
+    hasFlaggedReturnLine ||
+    raw.refunded === true ||
+    paymentState === 'PARTIALLY_REFUNDED' ||
+    paymentState === 'REFUNDED'
+  ) {
+    throw new PosMapperError(
+      'clover_refund_hydration_required',
+      'Clover refunded order snapshots require discrete refund records (expand=refunds,lineItems with refund.id and lineItems) or an explicit refundId so partial and cumulative refunds remain idempotent without losing later items or double-restocking',
+    );
   }
 
-  // 5. Paid order sale (note: PARTIALLY_REFUNDED / REFUNDED without any line-level return evidence
-  //    preserves the original sale leg without fabricating an unproven physical return).
-  if (paymentState === 'CREDITED') {
-    return [];
-  }
+  // 5. Proven paid sale (`paymentState: "PAID"` or trusted `eventType: "order.paid"`)
   const saleItems = rawOrderLines.map(classifyCloverSaleLine).filter(Boolean);
   return [
     {
@@ -543,8 +519,9 @@ export function parseCloverWebhookNotification(
  * Bounded async adapter for real Clover POS app webhook notifications (`{ appId, merchants }`).
  * Parses verified pointer notifications, skips non-inventory tokens (including multi-letter tokens
  * like `IC:`), hydrates each order (`O:<orderId>`) via caller-supplied `resolveOrder`, suppresses
- * open/voided/ambiguous orders, preserves original sale legs independently of later `line.refunded`
- * flags, strips all PII, and returns closed-schema `POST /api/apps/v1/inventory/pos-sync` payloads.
+ * open/locked-without-payment/voided/ambiguous orders, requires discrete refund identity for
+ * refund snapshots, preserves original sale legs independently of later `line.refunded` flags,
+ * strips all PII, and returns closed-schema `POST /api/apps/v1/inventory/pos-sync` payloads.
  */
 export async function mapCloverNotification(
   rawNotification,
@@ -617,9 +594,10 @@ export async function mapCloverNotification(
 /**
  * Maps a single finalized hydrated Clover order/refund/adjustment payload into one closed
  * `POST /api/apps/v1/inventory/pos-sync` request object.
- * Fails closed with `clover_order_not_finalized` on open, voided, manual CREDITED, or ambiguous
- * orders, and with `clover_hydration_required` on raw `{ appId, merchants }` notifications without
- * `hydratedOrders`. Drops all customers, employee, cardTransaction, payment, and note fields.
+ * Fails closed with `clover_order_not_finalized` on open, `locked`-without-paymentState, voided,
+ * manual `CREDITED`, or ambiguous orders, with `clover_refund_hydration_required` on flag-only
+ * refund snapshots lacking discrete refund identity, and with `clover_hydration_required` on raw
+ * `{ appId, merchants }` notifications without `hydratedOrders`. Drops all PII fields.
  */
 export function mapCloverWebhook(rawPayload, options = {}) {
   let target = rawPayload;
@@ -672,7 +650,7 @@ export function mapCloverWebhook(rawPayload, options = {}) {
   if (movements.length === 0) {
     throw new PosMapperError(
       'clover_order_not_finalized',
-      'Clover order is open, voided, credited without line-level returns, or lacks finalized movement semantics',
+      'Clover order is open, locked without proven paymentState, voided, credited without discrete refunds, or lacks finalized movement semantics',
     );
   }
   if (movements.length > 1) {
@@ -686,7 +664,7 @@ export function mapCloverWebhook(rawPayload, options = {}) {
 
 /**
  * Maps a Clover POS batch payload (`{ elements: [...] }`, `{ orders: [...] }`, or array)
- * into closed `POST /api/apps/v1/inventory/pos-sync` payloads, suppressing open/voided/ambiguous
+ * into closed `POST /api/apps/v1/inventory/pos-sync` payloads, suppressing open/locked-unpaid/voided/ambiguous
  * orders and splitting discrete refund records cleanly.
  */
 export function mapCloverBatch(rawBatch, options = {}) {

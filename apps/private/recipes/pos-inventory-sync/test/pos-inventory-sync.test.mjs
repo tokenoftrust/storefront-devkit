@@ -474,15 +474,151 @@ test('Clover open -> paid -> duplicate -> partial refunds -> duplicate lifecycle
         state: 'locked',
         paymentState: 'REFUNDED',
         refunded: true,
+        refundId: 'REF-FULL-2',
         createdTime: 1796407400000,
+        modifiedTime: 1796407450000,
         lineItems: { elements: [{ item: { sku: 'VAPE-POD-MINT-4PK' }, quantity: 2 }] },
       }),
     },
   );
-  assert.equal(fullRefundAfter[0].payload.externalTxId, 'clv:CLV-MERCH-MN:refund:ORD-LIFE-2');
+  assert.equal(fullRefundAfter[0].payload.externalTxId, 'clv:CLV-MERCH-MN:refund:ORD-LIFE-2:REF-FULL-2');
   assert.equal(fullRefundAfter[0].response.status, 201);
   assert.notEqual(fullRefundAfter[0].response.idempotencyKey, fullRefundSimple[0].response.idempotencyKey);
   assert.equal(sim.getBalance('VAPE-POD-MINT-4PK', 'retail-flagship-mn'), 20);
+});
+
+test('Clover flag-only cumulative refund snapshots fail closed with clover_refund_hydration_required instead of colliding and losing later items', async () => {
+  const sim = createSimulatedPosGateway();
+  const connector = createPosInventoryConnector({
+    baseUrl: 'https://store.example.com',
+    tenant: 'acme',
+    accessToken: 'EXAMPLE_TOKEN',
+    fetchImpl: sim.fetchImpl,
+    registerToLocationMap: { 'CLV-MERCH-MN': 'retail-flagship-mn' },
+  });
+  await connector.upsertLocation('retail-flagship-mn', {
+    name: 'Example Flagship Retail (MN)',
+    kind: 'retail',
+    isFulfillable: true,
+    status: 'active',
+  });
+  sim.seedSku('SKU-A', 'retail-flagship-mn', { balance: 10 });
+  sim.seedSku('SKU-B', 'retail-flagship-mn', { balance: 10 });
+
+  const notif = (ts) => ({
+    appId: 'APP-EXAMPLE-01',
+    merchants: { 'CLV-MERCH-MN': [{ objectId: 'O:ORD-CUMUL-1', type: 'UPDATE', ts }] },
+  });
+
+  // 1. Paid order with lines A and B commits cleanly (-1 each -> 9, 9)
+  const paid = await connector.ingestCloverNotification(notif(1796407000000), {
+    resolveOrder: async () => ({
+      id: 'ORD-CUMUL-1',
+      state: 'locked',
+      paymentState: 'PAID',
+      createdTime: 1796407000000,
+      lineItems: {
+        elements: [
+          { item: { sku: 'SKU-A' }, quantity: 1, refunded: false },
+          { item: { sku: 'SKU-B' }, quantity: 1, refunded: false },
+        ],
+      },
+    }),
+  });
+  assert.equal(paid[0].response.status, 201);
+  assert.equal(sim.getBalance('SKU-A', 'retail-flagship-mn'), 9);
+  assert.equal(sim.getBalance('SKU-B', 'retail-flagship-mn'), 9);
+
+  // 2. Flag-only PARTIALLY_REFUNDED (A flagged, NO discrete refund records) fails closed instructing resolver to expand refunds
+  await assert.rejects(
+    () =>
+      connector.ingestCloverNotification(notif(1796407100000), {
+        resolveOrder: async () => ({
+          id: 'ORD-CUMUL-1',
+          state: 'locked',
+          paymentState: 'PARTIALLY_REFUNDED',
+          createdTime: 1796407000000,
+          lineItems: {
+            elements: [
+              { item: { sku: 'SKU-A' }, quantity: 1, refunded: true },
+              { item: { sku: 'SKU-B' }, quantity: 1, refunded: false },
+            ],
+          },
+        }),
+      }),
+    (err) => err.code === 'clover_refund_hydration_required' && /expand=refunds/.test(err.message),
+  );
+
+  // 3. Flag-only REFUNDED (A and B flagged, NO discrete refund records) also fails closed (never conflicts/drops B)
+  await assert.rejects(
+    () =>
+      connector.ingestCloverNotification(notif(1796407200000), {
+        resolveOrder: async () => ({
+          id: 'ORD-CUMUL-1',
+          state: 'locked',
+          paymentState: 'REFUNDED',
+          createdTime: 1796407000000,
+          lineItems: {
+            elements: [
+              { item: { sku: 'SKU-A' }, quantity: 1, refunded: true },
+              { item: { sku: 'SKU-B' }, quantity: 1, refunded: true },
+            ],
+          },
+        }),
+      }),
+    (err) => err.code === 'clover_refund_hydration_required',
+  );
+
+  // 4. Properly hydrated discrete refund records REF-A then REF-B post cleanly without conflict or double-restock
+  const hydratedRefA = await connector.ingestCloverNotification(notif(1796407100000), {
+    resolveOrder: async () => ({
+      id: 'ORD-CUMUL-1',
+      state: 'locked',
+      paymentState: 'PARTIALLY_REFUNDED',
+      createdTime: 1796407000000,
+      lineItems: {
+        elements: [
+          { item: { sku: 'SKU-A' }, quantity: 1, refunded: true },
+          { item: { sku: 'SKU-B' }, quantity: 1, refunded: false },
+        ],
+      },
+      refunds: {
+        elements: [
+          { id: 'REF-A', createdTime: 1796407100000, lineItems: { elements: [{ item: { sku: 'SKU-A' }, quantity: 1 }] } },
+        ],
+      },
+    }),
+  });
+  assert.equal(hydratedRefA[0].response.status, 200); // sale replayed
+  assert.equal(hydratedRefA[1].response.status, 201); // REF-A committed
+  assert.equal(sim.getBalance('SKU-A', 'retail-flagship-mn'), 10);
+  assert.equal(sim.getBalance('SKU-B', 'retail-flagship-mn'), 9);
+
+  const hydratedRefAB = await connector.ingestCloverNotification(notif(1796407200000), {
+    resolveOrder: async () => ({
+      id: 'ORD-CUMUL-1',
+      state: 'locked',
+      paymentState: 'REFUNDED',
+      createdTime: 1796407000000,
+      lineItems: {
+        elements: [
+          { item: { sku: 'SKU-A' }, quantity: 1, refunded: true },
+          { item: { sku: 'SKU-B' }, quantity: 1, refunded: true },
+        ],
+      },
+      refunds: {
+        elements: [
+          { id: 'REF-A', createdTime: 1796407100000, lineItems: { elements: [{ item: { sku: 'SKU-A' }, quantity: 1 }] } },
+          { id: 'REF-B', createdTime: 1796407200000, lineItems: { elements: [{ item: { sku: 'SKU-B' }, quantity: 1 }] } },
+        ],
+      },
+    }),
+  });
+  assert.equal(hydratedRefAB[0].response.status, 200); // sale replayed
+  assert.equal(hydratedRefAB[1].response.status, 200); // REF-A replayed (no double-restock!)
+  assert.equal(hydratedRefAB[2].response.status, 201); // REF-B committed (never lost!)
+  assert.equal(sim.getBalance('SKU-A', 'retail-flagship-mn'), 10);
+  assert.equal(sim.getBalance('SKU-B', 'retail-flagship-mn'), 10);
 });
 
 test('Clover historical line.refunded:true with discrete refund record preserves sale -1 leg in both live and refund-first replay without double-restock or 409 conflict', async () => {
