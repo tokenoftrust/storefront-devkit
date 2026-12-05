@@ -1,0 +1,22 @@
+{
+  "appId": "APP-EXAMPLE-01",
+  "merchants": {
+    "CLV-MERCH-MN": [
+      {
+        "objectId": "O:ORD-CLV-7710",
+        "type": "UPDATE",
+        "ts": 1796407500000
+      },
+      {
+        "objectId": "IC:CAT-EXAMPLE-IGNORED",
+        "type": "UPDATE",
+        "ts": 1796407500250
+      },
+      {
+        "objectId": "C:CUST-EXAMPLE-IGNORED",
+        "type": "UPDATE",
+        "ts": 1796407500500
+      }
+    ]
+  }
+}

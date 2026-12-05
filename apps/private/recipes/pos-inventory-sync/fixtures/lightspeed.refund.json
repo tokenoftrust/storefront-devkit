@@ -1,0 +1,20 @@
+{
+  "eventType": "sale.return",
+  "saleID": "900143",
+  "registerID": "LS-REG-01",
+  "shopID": "LS-SHOP-MN",
+  "status": "RETURNED",
+  "completeTime": "2026-12-04T18:05:00.000Z",
+  "Customer": {
+    "firstName": "Example",
+    "lastName": "Example-Shopper",
+    "email": "shopper@example.com"
+  },
+  "SaleLines": {
+    "SaleLine": {
+      "unitQuantity": "-1",
+      "isReturn": true,
+      "Item": { "customSku": "VAPE-POD-MINT-4PK" }
+    }
+  }
+}

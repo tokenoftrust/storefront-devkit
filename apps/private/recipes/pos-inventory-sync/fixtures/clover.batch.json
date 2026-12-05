@@ -1,0 +1,28 @@
+{
+  "elements": [
+    {
+      "eventType": "order.refunded",
+      "id": "ORD-CLV-7711",
+      "merchant": { "id": "CLV-MERCH-MN" },
+      "device": { "id": "CLV-DEV-09" },
+      "refunded": true,
+      "createdTime": 1796407800000,
+      "employee": { "name": "Example Associate", "email": "associate@example.org" },
+      "lineItems": {
+        "elements": [
+          { "item": { "sku": "VAPE-POD-MINT-4PK" }, "quantity": 1 }
+        ]
+      }
+    },
+    {
+      "eventType": "inventory.adjusted",
+      "id": "ADJ-CLV-7712",
+      "merchant": { "id": "CLV-MERCH-MN" },
+      "device": { "id": "CLV-DEV-09" },
+      "modifiedTime": 1796408100000,
+      "adjustments": [
+        { "sku": "VAPE-MOD-PRO-200", "delta": 4 }
+      ]
+    }
+  ]
+}

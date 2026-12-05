@@ -1,0 +1,34 @@
+{
+  "contractVersion": "1",
+  "id": "com.example.pos-inventory-sync",
+  "name": "POS Inventory Sync Connector (Lightspeed, KORONA, Clover)",
+  "version": "1.0.0",
+  "owner": {
+    "name": "Example POS Integrations",
+    "email": "pos-ops@integrations.example.com",
+    "url": "https://integrations.example.com"
+  },
+  "description": "Reusable Private App POS connector translating Lightspeed Retail, KORONA POS, and Clover register sales, returns, and stock adjustments into closed-schema POST /api/apps/v1/inventory/pos-sync batches with strict PII stripping.",
+  "installMode": "external",
+  "scopes": [
+    "catalog:read",
+    "inventory:read",
+    "inventory:write"
+  ],
+  "webhooks": {
+    "endpoint": "https://pos.integrations.example.com/webhooks/tot-inventory",
+    "topics": [
+      "inventory.changed",
+      "catalog.product.updated"
+    ]
+  },
+  "clientAuth": {
+    "method": "private_key_jwt",
+    "jwksUri": "https://pos.integrations.example.com/.well-known/jwks.json"
+  },
+  "telemetryMode": "sampled",
+  "retention": {
+    "eventLogDays": 30,
+    "piiRedaction": "strict"
+  }
+}

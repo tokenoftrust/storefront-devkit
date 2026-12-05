@@ -1,0 +1,9 @@
+{
+  "id": "private-app-recipe-pos-inventory-sync",
+  "kind": "recipe",
+  "title": "POS Inventory Sync Connector (Lightspeed Retail, KORONA POS & Clover)",
+  "description": "Runnable Private App connector recipe for retail POS systems (Lightspeed Retail, KORONA POS, Clover): normalizes register sale, return, and stock-adjustment webhooks and batch payloads into closed-schema POST /api/apps/v1/inventory/pos-sync requests with strict PII stripping, register-to-location mapping, deterministic idempotency keys, and 409 conflict/replay handling.",
+  "tags": ["private-apps", "inventory", "pos", "lightspeed", "korona", "clover", "retail", "webhooks", "recipe"],
+  "contract": "private-apps@1.8.1",
+  "requires": { "node": ">=20" }
+}

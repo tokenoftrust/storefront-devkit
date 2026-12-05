@@ -1,0 +1,32 @@
+{
+  "eventType": "RECEIPT_BOOKED",
+  "number": "KRN-2026-8801",
+  "bookingType": "SALE",
+  "finishTime": "2026-12-04T18:02:00.000Z",
+  "organizationalUnit": { "number": "STORE-WI-02", "name": "Example Downtown Store" },
+  "pointOfSale": { "number": "KRN-POS-02" },
+  "customer": {
+    "firstName": "Example",
+    "lastName": "Example-Buyer",
+    "email": "buyer@example.com",
+    "phone": "+12025550188",
+    "birthDate": "example_dob"
+  },
+  "cashier": {
+    "name": "Example Clerk",
+    "email": "clerk@example.org"
+  },
+  "infoTexts": ["Example loyalty prompt"],
+  "items": [
+    {
+      "quantity": 3,
+      "returnItem": false,
+      "product": { "number": "VAPE-POD-MINT-4PK" }
+    },
+    {
+      "quantity": 1,
+      "returnItem": true,
+      "product": { "number": "VAPE-MOD-PRO-200" }
+    }
+  ]
+}
