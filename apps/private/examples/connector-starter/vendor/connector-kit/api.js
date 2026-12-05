@@ -56,7 +56,7 @@ export class ApiClient {
 
   /**
    * @param {object} options
-   * @param {string} options.origin The storefront origin, e.g. https://acme.tokenoftrust.store.
+   * @param {string} options.origin The storefront origin, e.g. https://store.example.com.
    * @param {string} [options.tenant] Store slug on a shared host. Can also be supplied as a single path segment in origin.
    * @param {{ getAccessToken(): Promise<string>, invalidate?(token: string): void }} options.auth Usually a ConnectorAuthClient.
    * @param {object} [options.retry] Retry policy overrides (see DEFAULT_RETRY_POLICY).

@@ -6,7 +6,7 @@
   "carrier": "UPS",
   "service": "GROUND",
   "trackingNumber": "EXAMPLE000123456",
-  "trackingUrl": "https://www.ups.com/track?tracknum=EXAMPLE000123456",
+  "trackingUrl": "https://example.com/track?tracknum=EXAMPLE000123456",
   "adultSignature": "accepted",
   "expectedVersion": 7
 }

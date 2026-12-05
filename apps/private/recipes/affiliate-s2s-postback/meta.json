@@ -1,0 +1,15 @@
+{
+  "id": "private-app-recipe-affiliate-s2s-postback",
+  "kind": "recipe",
+  "title": "Affiliate S2S postback",
+  "description": "Runnable synthetic signed-webhook reference with contract API calls and guarded outbound delivery.",
+  "tags": [
+    "private-apps",
+    "recipe",
+    "affiliate-s2s-postback"
+  ],
+  "contract": "private-apps@1.8",
+  "requires": {
+    "node": ">=20"
+  }
+}

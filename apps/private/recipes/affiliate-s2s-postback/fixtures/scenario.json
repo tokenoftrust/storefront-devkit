@@ -1,0 +1,33 @@
+{
+  "topic": "order.paid",
+  "data": {
+    "id": "order_demo",
+    "status": "created",
+    "currency": "USD"
+  },
+  "context": {
+    "orderId": "order_demo",
+    "status": "paid",
+    "currency": "USD",
+    "customerHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "isFirstOrderForInstall": true,
+    "commissionableSubtotalMinor": 10000,
+    "excludedExciseMinor": 2000,
+    "excludedSalesTaxMinor": 1000,
+    "excludedShippingAndFeesMinor": 500,
+    "lineItems": [
+      {
+        "sku": "DEMO",
+        "quantity": 1,
+        "commissionableLineMinor": 10000
+      }
+    ],
+    "click": {
+      "clickId": "click_demo",
+      "affiliateRef": null,
+      "sub1": null,
+      "sub2": null
+    },
+    "paidAt": "2026-11-29T12:00:00.000Z"
+  }
+}

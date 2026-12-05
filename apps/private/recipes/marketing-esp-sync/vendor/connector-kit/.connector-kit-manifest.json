@@ -1,0 +1,20 @@
+{
+  "kit": "storefront-connector-kit",
+  "files": {
+    "api.js": "9979c48f1c77241483235bc8763fb64098d18e0ecda04a630efc327706455364",
+    "auth.js": "bbc091055b1983df1731149041ff9849a6abb08016c5dba6776b9e8e8271733e",
+    "encoding.js": "6de8900e65174a9d53c6fb55bcfee2afe12a08f99a34280c002a176f1c1a388c",
+    "errors.js": "4c9081a6565ad26fe6d831d2ca8b1fc32dbe78605f9d3caac442f1171cf97bd1",
+    "generated.d.ts": "a5c4ae3022421588a2b55d63d240d6bf31c2ad3617d4d3da93076b511988ab23",
+    "generated.js": "2fd9d8de79e62ce275bfcd3e69661a3b54731788554e1c9bf35371ca066175d6",
+    "http-signature.js": "85d580fe46fafb6213dfd3f06aacf55c545599efaa203593f802748f9678dac3",
+    "index.d.ts": "8ad9ee9d445ef56e17311c695750e501a18a07c51bd442a1a62174abfce564f1",
+    "index.js": "835e4a988c7db692d4cf2b74f39620aceb7fc87f721e98c7987e0b98aef2f375",
+    "metadata.js": "98a7a70c3d1b895a801c85feb068b91972fc18cb20eb97b928834675dc30afdb",
+    "rate-limit.js": "528b85d496bc533a051f50adbfb22f6a66286baaee7ee057e31653055b85b889",
+    "retry.js": "b30f0776bf861894a297a589bf4df474e92aa0677c26140fc34ee692fcfbfc31",
+    "sse.js": "3857183ee35d504ae4c17b31c20b63d7b2bc8a3440159e05ea45d7bb63331036",
+    "structured-fields.js": "e253d027e19c61f5c48dbb09d927dc42d9cf43c926fe512c44cc06c77d08d5cc",
+    "webhook.js": "bdfd2a10c126cafc68114064429ec4211e6f142c9f4a663d13e80c16b5df3489"
+  }
+}

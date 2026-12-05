@@ -1,6 +1,6 @@
 {
   "schema": "tot.private-apps.error-codes/1",
-  "contractVersion": "1.8.0",
+  "contractVersion": "1.8.1",
   "codes": [
     {
       "code": "accounting_ref_conflict",
@@ -1067,7 +1067,7 @@
       "surfaces": [
         "readFulfillmentRecipient"
       ],
-      "cause": "The install used its APP_CONTACT_READS_PER_HOUR admitted recipient reads in the last hour; nothing is read or decrypted.",
+      "cause": "The install used its configured hourly contact-read quota of admitted recipient reads in the last hour; nothing is read or decrypted.",
       "remediation": "Wait Retry-After seconds, then retry.",
       "retryable": true
     },

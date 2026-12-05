@@ -1,0 +1,30 @@
+{
+  "contractVersion": "1",
+  "id": "com.example.accounting-gl-close",
+  "name": "Accounting GL close",
+  "version": "1.8.1",
+  "owner": {
+    "name": "Example Integrations",
+    "email": "apps@example.com"
+  },
+  "installMode": "external",
+  "scopes": [
+    "accounting:read-ledger",
+    "accounting:write-ref",
+    "reports:read"
+  ],
+  "webhooks": {
+    "endpoint": "https://connector.example.com/webhooks/tot",
+    "topics": [
+      "settlement.recorded"
+    ]
+  },
+  "clientAuth": {
+    "method": "private_key_jwt",
+    "jwksUri": "https://connector.example.com/.well-known/jwks.json"
+  },
+  "retention": {
+    "eventLogDays": 7,
+    "piiRedaction": "strict"
+  }
+}

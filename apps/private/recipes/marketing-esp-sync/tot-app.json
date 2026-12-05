@@ -1,0 +1,33 @@
+{
+  "contractVersion": "1",
+  "id": "com.example.marketing-esp-sync",
+  "name": "Marketing ESP sync",
+  "version": "1.8.1",
+  "owner": {
+    "name": "Example Integrations",
+    "email": "apps@example.com"
+  },
+  "installMode": "external",
+  "scopes": [
+    "orders:webhook",
+    "catalog:read",
+    "customers:read-minimal",
+    "customers:read-marketing-contact",
+    "customers:write-marketing-consent"
+  ],
+  "webhooks": {
+    "endpoint": "https://connector.example.com/webhooks/tot",
+    "topics": [
+      "checkout.abandoned",
+      "customer.marketing_consent.updated"
+    ]
+  },
+  "clientAuth": {
+    "method": "private_key_jwt",
+    "jwksUri": "https://connector.example.com/.well-known/jwks.json"
+  },
+  "retention": {
+    "eventLogDays": 7,
+    "piiRedaction": "strict"
+  }
+}

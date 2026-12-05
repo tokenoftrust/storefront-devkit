@@ -1,5 +1,5 @@
-// Generated from apps/private/contract/openapi.yaml (1.8.0). Do not edit.
-// Source SHA-256: ce480927c9133d6aacb229343302c81168f64a2e34a03ceda6a32fbb331d5437
+// Generated from apps/private/contract/openapi.yaml (1.8.1). Do not edit.
+// Source SHA-256: 817b0db6749de22f748b411bc7e05c552264de32e7a25a84a8843e68e80c8bfd
 // Regenerate: npm run generate
 
 const definitions = [
@@ -131,6 +131,17 @@ const definitions = [
     "pathParams": [],
     "queryRequired": [],
     "bodyRequired": false
+  },
+  {
+    "id": "writeAccountingSettlementExternalRef",
+    "group": "commerce",
+    "path": "/accounting/settlements/{settlementId}/external-ref",
+    "method": "POST",
+    "pathParams": [
+      "settlementId"
+    ],
+    "queryRequired": [],
+    "bodyRequired": true
   },
   {
     "id": "listInventory",

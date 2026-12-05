@@ -1,0 +1,44 @@
+{
+  "topic": "checkout.abandoned",
+  "data": {
+    "checkoutId": "checkout_demo",
+    "currency": "USD",
+    "subtotalMinor": 10000,
+    "lineCount": 1,
+    "abandonedAt": "2026-11-29T12:00:00.000Z",
+    "customerHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "items": [
+      {
+        "sku": "DEMO",
+        "handle": "demo-product",
+        "quantity": 1,
+        "lineTotalMinor": 10000
+      }
+    ]
+  },
+  "contact": {
+    "customerHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "smsConsent": "subscribed",
+    "emailConsent": "none",
+    "verifiedAdultAttested": true,
+    "phoneE164": "+12025550123",
+    "shippingStateCode": "MN"
+  },
+  "product": {
+    "id": "product_demo",
+    "handle": "demo-product",
+    "title": "Synthetic item",
+    "status": "active",
+    "priceRange": {
+      "min": 100,
+      "max": 100,
+      "currency": "USD"
+    },
+    "regulatedCategory": "ends",
+    "ageThreshold": 21,
+    "restrictedStates": [
+      "CA"
+    ],
+    "inStock": true
+  }
+}

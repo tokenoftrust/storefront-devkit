@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Storefront Private Apps API
-  version: "1.8.0"
+  version: "1.8.1"
   x-contractVersion: "1"
   description: >
     Scoped, least-privilege API for installed Storefront Private Apps. All access is
@@ -749,6 +749,66 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
+  /accounting/settlements/{settlementId}/external-ref:
+    post:
+      x-tot-maturity: alpha
+      tags: [accounting]
+      operationId: writeAccountingSettlementExternalRef
+      summary: Record the external GL document reference on a settlement batch (idempotent)
+      x-requiredScope: accounting:write-ref
+      description: >
+        Requires scope `accounting:write-ref`. Records the external GL or ERP document reference
+        (`externalAccountingRef`, 1..128 characters of letters, digits and `._:-`) and its
+        `targetSystem` (`qbo`, `xero`, `netsuite` or `other`) on one settlement batch, addressed by
+        the provider settlement id. Tenant and stage come from the install token, never from the
+        request. `Idempotency-Key` is REQUIRED and bound to the settlement id and canonical body:
+        a same-key, same-body retry returns 200 with the original receipt; a same-key retry with a
+        different body or settlement answers 409 `idempotency_conflict`. Every successful request
+        binds its key, including one that finds the same reference already recorded. The reference
+        is insert-once: recording the same reference and target system again is idempotent (200), and
+        a different one answers 409 `accounting_ref_conflict`. A provider settlement id that maps
+        to more than one batch answers 409 `settlement_ambiguous`. An unknown settlement, or
+        another tenant's or stage's settlement, answers 404 `not_found`. Each recorded reference
+        writes one append-only audit row holding `sha256(externalAccountingRef)`, never the
+        reference. The write never changes a settlement's amounts. Response is
+        `cache-control: no-store`.
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - name: settlementId
+          in: path
+          required: true
+          description: >
+            The provider settlement id exactly as the settlements feed reports it, percent-encoded as
+            one path segment (a `/` in the id is sent as `%2F`).
+          schema: { type: string, pattern: '^[A-Za-z0-9._:/-]{1,256}$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AccountingExternalRefWrite' }
+      responses:
+        '200':
+          description: The reference is recorded, was already recorded identically, or this is the replay under the same key.
+          headers:
+            tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+            traceparent: { $ref: '#/components/headers/Traceparent' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AccountingSettlementExternalRefReceipt' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: '`idempotency_conflict` (Idempotency-Key reused with a different settlement or body), `accounting_ref_conflict` (a different external reference is already recorded on the settlement) or `settlement_ambiguous` (the provider settlement id maps to more than one batch).'
+          headers:
+            tot-request-id: { $ref: '#/components/headers/TotRequestId' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
   /inventory:
     get:
       x-tot-maturity: alpha
@@ -1439,7 +1499,7 @@ paths:
         the path, no body, no list or search. Admission is one guarded insert into the
         append-only app contact-access audit (install active with the scope, active
         assignment at the evaluated order version, live consent, fewer than
-        APP_CONTACT_READS_PER_HOUR admitted reads for this install in the last hour);
+        the configured hourly contact-read quota of admitted reads for this install in the last hour);
         nothing is decrypted before that row commits, and only the ship group is opened.
         Contact state is classified only after admission, so an unassigned order reveals
         nothing about its contact. Stage is the routed stage, and the stage the order's contact
@@ -1463,7 +1523,7 @@ paths:
         '410': { $ref: '#/components/responses/FulfillmentRefused' }
         '429':
           description: >
-            `quota`: this install has used its APP_CONTACT_READS_PER_HOUR admitted reads in the
+            `quota`: this install has used its configured hourly contact-read quota of admitted reads in the
             last hour. `Retry-After` is the whole seconds until the oldest counted read leaves
             the window. Nothing is read or decrypted, and the refusal adds no audit row.
           headers:
@@ -2883,8 +2943,8 @@ components:
       type: http
       scheme: bearer
       description: >
-        Headless operator principal: `Authorization: Bearer <APPS_ADMIN_SECRET>` with the
-        tenant named by `X-Tot-Tenant` (or fixed by `APPS_ADMIN_TENANT`). Unconfigured secret
+        Headless operator principal: `Authorization: Bearer <operator-bearer-token>` with the
+        tenant named by `X-Tot-Tenant` (or the credential's bound tenant). Unconfigured secret
         answers 503, a missing or wrong Bearer 401, an unresolvable tenant 400. Without
         `X-Tot-Caller-Capability` it holds owner authority; with it, developer authority.
         Not the app JWT.
@@ -3062,7 +3122,7 @@ components:
           schema: { $ref: '#/components/schemas/Error' }
     ServiceUnavailable:
       description: >
-        Backing storage (D1) or the fail-closed KV rate-limiter binding (`TENANT_CACHE`) is
+        Backing storage or the fail-closed rate limiter is
         unconfigured or unavailable (`unavailable` / `unconfigured`).
       headers:
         tot-request-id: { $ref: '#/components/headers/TotRequestId' }
@@ -3163,8 +3223,7 @@ components:
     AdditionalData:
       type: object
       maxProperties: 1
-      description: Only the authenticated app id namespace, checked against its installed declaration; see
-        x-tot-additional-data.
+      description: Only the authenticated app id namespace, checked against its installed declaration; see x-tot-additional-data.
       propertyNames:
         pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
         maxLength: 128
@@ -3172,8 +3231,7 @@ components:
         $ref: "#/components/schemas/AdditionalDataValue"
     ProjectedProduct:
       type: object
-      description: Selected Product leaves only. No required entity fields when fields is present; envelope metadata
-        is not projected.
+      description: Selected Product leaves only. No required entity fields when fields is present; envelope metadata is not projected.
       additionalProperties: false
       properties:
         id:
@@ -3252,8 +3310,7 @@ components:
         additional_data: { $ref: '#/components/schemas/AdditionalData' }
     ProjectedOrder:
       type: object
-      description: Selected Order leaves only. No required entity fields when fields is present; envelope metadata
-        is not projected.
+      description: Selected Order leaves only. No required entity fields when fields is present; envelope metadata is not projected.
       additionalProperties: false
       properties:
         id:
@@ -3353,8 +3410,7 @@ components:
         additional_data: { $ref: '#/components/schemas/AdditionalData' }
     ProjectedFulfillmentAssignment:
       type: object
-      description: Selected FulfillmentAssignment leaves only. No required entity fields when fields is present;
-        envelope metadata is not projected.
+      description: Selected FulfillmentAssignment leaves only. No required entity fields when fields is present; envelope metadata is not projected.
       additionalProperties: false
       properties:
         assignmentId:
@@ -3396,8 +3452,7 @@ components:
         locationId:
           type: string
           pattern: ^(?:\*|[A-Za-z0-9._:-]{1,128})$
-          description: The processor-config location the assignment was routed through; `*` is the tenant's catch-all
-            processor.
+          description: The processor-config location the assignment was routed through; `*` is the tenant's catch-all processor.
         allowedCarriers:
           type: array
           items:
@@ -3511,14 +3566,12 @@ components:
           description: Exact count of matching orders, or null when the live scan was cut short (never an undercount).
         truncated:
           type: boolean
-          description: Present and true only when more than 500 live orders changed since `updatedSince` and the excess
-            was not fetched; the result may be incomplete.
+          description: Present and true only when more than 500 live orders changed since `updatedSince` and the excess was not fetched; the result may be incomplete.
         nextCursor:
           type:
             - string
             - "null"
-          description: Opaque keyset cursor for the next page (also returned when a live scan is cut short, so paging
-            continues past the scan limit), or null on the final page.
+          description: Opaque keyset cursor for the next page (also returned when a live scan is cut short, so paging continues past the scan limit), or null on the final page.
     ProjectedFulfillmentAssignmentList:
       type: object
       additionalProperties: false
@@ -3907,6 +3960,28 @@ components:
         code: { type: string, description: Fee code or tax jurisdiction code. }
         amountMinor: { type: integer, description: Signed with the entry. }
 
+    AccountingSalesTaxLine:
+      type: object
+      additionalProperties: false
+      required: [code, amountMinor]
+      properties:
+        code: { type: string, description: Tax jurisdiction code. }
+        amountMinor: { type: integer, description: Signed with the entry. }
+        stateCode: { type: string, pattern: '^[A-Z]{2}$', description: Two-letter state code of the jurisdiction. }
+
+    AccountingExciseTaxLine:
+      type: object
+      additionalProperties: false
+      required: [code, amountMinor]
+      properties:
+        code: { type: string, description: Excise tax jurisdiction code. }
+        amountMinor: { type: integer, description: Signed with the entry. }
+        stateCode: { type: string, pattern: '^[A-Z]{2}$', description: Two-letter state code of the jurisdiction. }
+        exciseCategory: { type: string }
+        calculationBasis: { type: string }
+        taxableUnits: { type: integer, minimum: 0 }
+        includedInSalesTaxBase: { type: boolean }
+
     AccountingEntry:
       type: object
       additionalProperties: false
@@ -3951,11 +4026,19 @@ components:
           items: { $ref: '#/components/schemas/AccountingAmountLine' }
         salesTaxLines:
           type: array
-          items: { $ref: '#/components/schemas/AccountingAmountLine' }
+          items: { $ref: '#/components/schemas/AccountingSalesTaxLine' }
         exciseTaxLines:
           type: array
-          items: { $ref: '#/components/schemas/AccountingAmountLine' }
+          items: { $ref: '#/components/schemas/AccountingExciseTaxLine' }
         balancingCheckPassed: { type: boolean }
+        disputeStatus:
+          type: string
+          enum: [opened, won, lost]
+          description: Present on a dispute entry.
+        returnDisposition:
+          type: string
+          enum: [none, restocked, quarantined, damaged]
+          description: Present on a refund entry.
         occurredAt: { type: string, format: date-time }
         recordedAt: { type: string, format: date-time }
         postedStatus: { type: string, enum: [posted, unposted] }
@@ -4017,6 +4100,11 @@ components:
     AccountingSettlement:
       type: object
       additionalProperties: false
+      description: >
+        A processor settlement batch. The six-term balance holds: `grossMinor - feeMinor -
+        rollingReserveWithheldMinor + rollingReserveReleasedMinor - chargebackDebitsMinor +
+        chargebackCreditsMinor = netMinor`. The reserve and chargeback magnitudes are
+        non-negative; a batch that carries none has them all at 0.
       required: [settlementId, currency, grossMinor, feeMinor, netMinor, entryCount, settledAt, updatedAt]
       properties:
         settlementId: { type: string, minLength: 1, maxLength: 256 }
@@ -4027,6 +4115,33 @@ components:
         entryCount: { type: integer, minimum: 0 }
         settledAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+        processorCode:
+          type: [string, 'null']
+          pattern: '^[a-z0-9][a-z0-9_.-]{0,63}$'
+        payoutDate: { type: [string, 'null'], format: date }
+        rollingReserveWithheldMinor: { type: integer, minimum: 0 }
+        rollingReserveReleasedMinor: { type: integer, minimum: 0 }
+        chargebackDebitsMinor: { type: integer, minimum: 0 }
+        chargebackCreditsMinor: { type: integer, minimum: 0 }
+        orderIds:
+          type: array
+          maxItems: 500
+          uniqueItems: true
+          items: { type: string }
+        refundIds:
+          type: array
+          maxItems: 500
+          uniqueItems: true
+          items: { type: string }
+        balancingCheckPassed: { type: boolean, description: True when the six-term balance holds. }
+        postedStatus: { type: string, enum: [posted, unposted] }
+        externalAccountingRef:
+          type: [string, 'null']
+          pattern: '^[A-Za-z0-9._:-]{1,128}$'
+          description: The external GL document reference recorded on the settlement, or null.
+        targetSystem:
+          type: [string, 'null']
+          enum: [qbo, xero, netsuite, other, null]
 
     AccountingSettlementList:
       type: object
@@ -4054,6 +4169,18 @@ components:
       required: [entryId, externalAccountingRef, targetSystem, recordedAt]
       properties:
         entryId: { type: string }
+        externalAccountingRef:
+          type: string
+          pattern: '^[A-Za-z0-9._:-]{1,128}$'
+        targetSystem: { type: string, enum: [qbo, xero, netsuite, other] }
+        recordedAt: { type: string, format: date-time }
+
+    AccountingSettlementExternalRefReceipt:
+      type: object
+      additionalProperties: false
+      required: [settlementId, externalAccountingRef, targetSystem, recordedAt]
+      properties:
+        settlementId: { type: string, pattern: '^[A-Za-z0-9._:/-]{1,256}$' }
         externalAccountingRef:
           type: string
           pattern: '^[A-Za-z0-9._:-]{1,128}$'
@@ -4475,7 +4602,7 @@ components:
         One opted-in customer's marketing contact. Closed: no date of birth, identity document,
         name or address, and a channel's contact value is present only while that channel is
         `subscribed` and a verified value is on record.
-      required: [customerHash, emailConsent, smsConsent]
+      required: [customerHash, emailConsent, smsConsent, verifiedAdultAttested]
       properties:
         customerHash: { type: string, pattern: '^[0-9a-f]{64}$' }
         email: { type: string, format: email, description: Present only while `emailConsent` is `subscribed`. }
@@ -4484,6 +4611,29 @@ components:
         smsConsent: { $ref: '#/components/schemas/MarketingConsentState' }
         emailOptInAt: { type: string, format: date-time, description: When the active email opt-in was granted. }
         smsOptInAt: { type: string, format: date-time, description: When the active SMS opt-in was granted. }
+        verifiedAdultAttested:
+          type: boolean
+          description: >
+            True only when the customer's newest linked order cleared age verification with fresh
+            evidence. A boolean attestation only: no date of birth, document or verification detail
+            is ever returned.
+        shippingStateCode:
+          type: string
+          pattern: '^[A-Z]{2}$'
+          description: >
+            The 2-letter uppercase state or region code of the customer's newest saved shipping
+            address. Absent when none is on record or the region is not a 2-letter code. No other
+            address component is returned.
+        consentSource:
+          type: string
+          enum: [checkout, account, storefront-form, import]
+          description: >
+            Where the active opt-in was captured (the email opt-in when email is subscribed, else
+            the SMS opt-in). A closed enum, never a URL or query string.
+        updatedAt:
+          type: string
+          format: date-time
+          description: When the platform recorded the latest opt-in or revocation on either channel.
 
     MarketingOptOutWrite:
       type: object

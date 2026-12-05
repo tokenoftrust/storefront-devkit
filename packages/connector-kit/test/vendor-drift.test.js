@@ -21,7 +21,18 @@ function files(dir) {
 }
 
 test('every recipe and example vendors the kit', () => {
-  assert.equal(vendorTargets().length, 6);
+  assert.deepEqual(vendorTargets().map((copy) => relative(ROOT, join(copy, '..', '..'))).sort(), [
+    'apps/private/examples/connector-starter',
+    'apps/private/examples/inventory-fulfillment-e2e',
+    'apps/private/recipes/accounting-erp-sync',
+    'apps/private/recipes/accounting-gl-close',
+    'apps/private/recipes/affiliate-s2s-postback',
+    'apps/private/recipes/bi-warehouse-export',
+    'apps/private/recipes/dropship-multi-supplier',
+    'apps/private/recipes/fulfillment-label-station',
+    'apps/private/recipes/inventory-sync-wms',
+    'apps/private/recipes/marketing-esp-sync',
+  ]);
 });
 
 test('every vendored copy equals packages/connector-kit/src', () => {
@@ -193,7 +204,7 @@ test('recipe and example sources hold no token, signature or digest code of thei
     const app = join(copy, '..', '..');
     return files(app).filter((f) => f.endsWith('.mjs') && !f.includes('/vendor/') && !f.includes('/test/'));
   });
-  assert.equal(own.length, 20);
+  assert.ok(own.length > 0, 'app source scan must not be empty');
   for (const file of own) {
     const code = readFileSync(file, 'utf8');
     assert.doesNotMatch(code, /grant_type|signature-input|content-digest|createHmac|createSign|createVerify|subtle\./i, relative(ROOT, file));

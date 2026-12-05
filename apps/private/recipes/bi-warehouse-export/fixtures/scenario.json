@@ -1,0 +1,25 @@
+{
+  "topic": "export.completed",
+  "data": {
+    "exportId": "exp_abcdefghijklmnopqrstuvwx",
+    "dataset": "settlements",
+    "format": "ndjson",
+    "schemaVersion": "1",
+    "rowCount": 1,
+    "byteSize": 0,
+    "sha256Digest": "0000000000000000000000000000000000000000000000000000000000000000",
+    "partCount": 1,
+    "expiresAt": "2026-11-30T12:00:00.000Z",
+    "completedAt": "2026-11-29T12:00:00.000Z"
+  },
+  "row": {
+    "settlementId": "batch_demo",
+    "currency": "USD",
+    "grossMinor": 10000,
+    "feeMinor": 300,
+    "netMinor": 9700,
+    "entryCount": 2,
+    "settledAt": "2026-11-29T12:00:00.000Z",
+    "updatedAt": "2026-11-29T12:00:00.000Z"
+  }
+}

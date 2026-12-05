@@ -1,0 +1,31 @@
+{
+  "contractVersion": "1",
+  "id": "com.example.bi-warehouse-export",
+  "name": "BI warehouse export",
+  "version": "1.8.1",
+  "owner": {
+    "name": "Example Integrations",
+    "email": "apps@example.com"
+  },
+  "installMode": "external",
+  "scopes": [
+    "exports:create",
+    "exports:read",
+    "accounting:read-ledger"
+  ],
+  "webhooks": {
+    "endpoint": "https://connector.example.com/webhooks/tot",
+    "topics": [
+      "export.completed",
+      "export.failed"
+    ]
+  },
+  "clientAuth": {
+    "method": "private_key_jwt",
+    "jwksUri": "https://connector.example.com/.well-known/jwks.json"
+  },
+  "retention": {
+    "eventLogDays": 7,
+    "piiRedaction": "strict"
+  }
+}
