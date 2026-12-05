@@ -1,0 +1,18 @@
+{
+  "specversion": "1.0",
+  "id": "evt_pos_inv_01JPOS000000000000000001",
+  "source": "/tenants/acme/storefront",
+  "type": "com.tokenoftrust.storefront.inventory.changed",
+  "time": "2026-12-04T18:10:00.000Z",
+  "datacontenttype": "application/json",
+  "tenantid": "acme",
+  "appinstallid": "inst_pos_example_01",
+  "dataschemaversion": "1",
+  "data": {
+    "sku": "VAPE-POD-MINT-4PK",
+    "locationId": "retail-flagship-mn",
+    "balance": 18,
+    "available": 18,
+    "asOf": "2026-12-04T18:10:00.000Z"
+  }
+}

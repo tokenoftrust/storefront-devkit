@@ -1,0 +1,234 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import {
+  createPosAuthClient,
+  createPosInventoryConnector,
+  createPosWebhookReceiver,
+  createSimulatedPosGateway,
+  derivePosSyncIdempotencyKey,
+  runSelfTest,
+} from '../index.mjs';
+import { createTestWebhookSigner } from './support/signing.mjs';
+
+const loadFixture = (name) =>
+  JSON.parse(readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8'));
+
+test('pos-inventory-sync manifest declares least-privilege inventory scopes, private_key_jwt, and strict PII redaction', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../tot-app.json', import.meta.url), 'utf8'));
+  assert.equal(manifest.contractVersion, '1');
+  assert.equal(manifest.id, 'com.example.pos-inventory-sync');
+  assert.equal(manifest.installMode, 'external');
+  assert.deepEqual(manifest.scopes, ['catalog:read', 'inventory:read', 'inventory:write']);
+  assert.equal(manifest.clientAuth.method, 'private_key_jwt');
+  assert.match(manifest.clientAuth.jwksUri, /^https:\/\//);
+  assert.equal(manifest.retention.piiRedaction, 'strict');
+  assert.equal(manifest.webhooks.topics.includes('inventory.changed'), true);
+});
+
+test('runSelfTest and CLI --self-test pass completely offline with zero live credentials', async () => {
+  const summary = await runSelfTest();
+  assert.equal(summary.ok, true);
+  assert.deepEqual(summary.providersVerified, ['lightspeed', 'korona', 'clover']);
+  assert.equal(summary.replayStatus, 200);
+  assert.equal(summary.conflictStatus, 409);
+  assert.equal(summary.webhookChecks.signedAccepted, 202);
+  assert.equal(summary.webhookChecks.replayDeduped, 200);
+  assert.equal(summary.webhookChecks.tamperedRejected, 400);
+  assert.equal(summary.webhookChecks.unsignedRejected, 400);
+  assert.equal(summary.webhookChecks.wrongTenantRejected, 403);
+
+  const indexPath = fileURLToPath(new URL('../index.mjs', import.meta.url));
+  const stdout = execFileSync(process.execPath, [indexPath, '--self-test'], { encoding: 'utf8' });
+  const parsed = JSON.parse(stdout.trim());
+  assert.equal(parsed.event, 'pos-inventory-sync:self-test:passed');
+  assert.equal(parsed.ok, true);
+});
+
+test('deterministic idempotency key, 429/503 retry key reuse, 200 replay, and 409 idempotency-conflict', async () => {
+  const keyA = await derivePosSyncIdempotencyKey({
+    tenant: 'acme',
+    posProvider: 'lightspeed',
+    externalTxId: 'ls-900142',
+  });
+  const keyB = await derivePosSyncIdempotencyKey({
+    tenant: 'acme',
+    posProvider: 'lightspeed',
+    externalTxId: 'ls-900142',
+  });
+  const keyOtherTenant = await derivePosSyncIdempotencyKey({
+    tenant: 'other',
+    posProvider: 'lightspeed',
+    externalTxId: 'ls-900142',
+  });
+  assert.equal(keyA, keyB);
+  assert.notEqual(keyA, keyOtherTenant);
+  assert.match(keyA, /^pos-sync-[0-9a-f]{48}$/);
+
+  const sim = createSimulatedPosGateway();
+  const connector = createPosInventoryConnector({
+    baseUrl: 'https://store.example.com',
+    tenant: 'acme',
+    accessToken: 'EXAMPLE_TOKEN',
+    fetchImpl: sim.fetchImpl,
+    registerToLocationMap: { 'LS-REG-01': 'retail-flagship-mn' },
+    sleep: async () => {},
+  });
+  await connector.upsertLocation('retail-flagship-mn', {
+    name: 'Example Flagship Retail (MN)',
+    kind: 'retail',
+    isFulfillable: true,
+    status: 'active',
+  });
+  sim.seedSku('VAPE-POD-MINT-4PK', 'retail-flagship-mn', { balance: 20 });
+  sim.seedSku('VAPE-MOD-PRO-200', 'retail-flagship-mn', { balance: 10 });
+
+  // Inject a 429 with Retry-After followed by 503 -> ApiClient retries with the exact same Idempotency-Key
+  sim.failNextPosSync(429, { 'retry-after': '0' });
+  sim.failNextPosSync(503);
+  const first = await connector.ingestProviderWebhook('lightspeed', loadFixture('lightspeed.sale.json'));
+  assert.equal(first.response.status, 201);
+  assert.equal(first.response.idempotencyKey, keyA);
+
+  const reqs = sim.getObservedRequests();
+  assert.equal(reqs.length, 3);
+  assert.ok(reqs.every((r) => r.idempotencyKey === keyA));
+
+  // Replay yields 200 without decrementing balance again
+  const replay = await connector.ingestProviderWebhook('lightspeed', loadFixture('lightspeed.sale.json'));
+  assert.equal(replay.response.status, 200);
+  assert.equal(replay.response.body.replayed, true);
+  assert.equal(sim.getBalance('VAPE-POD-MINT-4PK', 'retail-flagship-mn'), 18);
+
+  // Different body under same (posProvider, externalTxId) fails closed with 409 idempotency-conflict
+  const conflict = await connector.syncPosPayload({
+    ...first.payload,
+    items: [{ sku: 'VAPE-POD-MINT-4PK', quantityDelta: -7, kind: 'sale' }],
+  });
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.body.code, 'idempotency-conflict');
+});
+
+test('unknown SKU, archived location, and negative resulting stock roll back atomically without clamping', async () => {
+  const sim = createSimulatedPosGateway();
+  const connector = createPosInventoryConnector({
+    baseUrl: 'https://store.example.com',
+    tenant: 'acme',
+    accessToken: 'EXAMPLE_TOKEN',
+    fetchImpl: sim.fetchImpl,
+  });
+  await connector.upsertLocation('retail-active', {
+    name: 'Example Active Retail',
+    kind: 'retail',
+    isFulfillable: true,
+    status: 'active',
+  });
+  await connector.upsertLocation('retail-archived', {
+    name: 'Example Archived Retail',
+    kind: 'retail',
+    isFulfillable: false,
+    status: 'archived',
+  });
+  sim.seedSku('VAPE-POD-MINT-4PK', 'retail-active', { balance: 2 });
+
+  // Archived location refused with 422 unknown-location
+  const archivedRes = await connector.syncPosPayload({
+    posProvider: 'korona',
+    externalTxId: 'korona-arch-1',
+    locationId: 'retail-archived',
+    occurredAt: '2026-12-04T18:00:00.000Z',
+    items: [{ sku: 'VAPE-POD-MINT-4PK', quantityDelta: -1, kind: 'sale' }],
+  });
+  assert.equal(archivedRes.status, 422);
+  assert.equal(archivedRes.body.code, 'unknown-location');
+
+  // Mixed valid + unknown SKU rolls back entire batch (balance stays 2)
+  const unknownSkuRes = await connector.syncPosPayload({
+    posProvider: 'korona',
+    externalTxId: 'korona-badsku-1',
+    locationId: 'retail-active',
+    occurredAt: '2026-12-04T18:00:00.000Z',
+    items: [
+      { sku: 'VAPE-POD-MINT-4PK', quantityDelta: -1, kind: 'sale' },
+      { sku: 'UNKNOWN-SKU-999', quantityDelta: -1, kind: 'sale' },
+    ],
+  });
+  assert.equal(unknownSkuRes.status, 422);
+  assert.equal(unknownSkuRes.body.code, 'unknown-sku');
+  assert.equal(unknownSkuRes.body.index, 1);
+  assert.equal(sim.getBalance('VAPE-POD-MINT-4PK', 'retail-active'), 2);
+
+  // Negative resulting stock refuses with 409 balance-out-of-range (never clamps)
+  const overdrawRes = await connector.syncPosPayload({
+    posProvider: 'clover',
+    externalTxId: 'clv-overdraw-1',
+    locationId: 'retail-active',
+    occurredAt: '2026-12-04T18:00:00.000Z',
+    items: [{ sku: 'VAPE-POD-MINT-4PK', quantityDelta: -5, kind: 'sale' }],
+  });
+  assert.equal(overdrawRes.status, 409);
+  assert.equal(overdrawRes.body.code, 'balance-out-of-range');
+  assert.equal(sim.getBalance('VAPE-POD-MINT-4PK', 'retail-active'), 2);
+});
+
+test('vendored WebhookReceiver enforces Ed25519 signatures, expiry, replay guard, and tenant isolation', async () => {
+  const signer = createTestWebhookSigner();
+  const endpoint = 'https://pos.integrations.example.com/webhooks/tot-inventory';
+  const connector = createPosInventoryConnector({
+    baseUrl: 'https://store.example.com',
+    tenant: 'acme',
+    accessToken: 'EXAMPLE_TOKEN',
+    fetchImpl: createSimulatedPosGateway().fetchImpl,
+  });
+  const receiver = createPosWebhookReceiver({
+    origin: 'https://store.example.com',
+    endpoint,
+    connector,
+    tenant: 'acme',
+    keys: signer.keys,
+  });
+  const fixture = loadFixture('inventory.changed.cloudevent.json');
+
+  assert.equal((await receiver.handleRequest(signer.signDelivery({ ...fixture, id: 'evt_pos_ed_1' }, { endpoint }))).status, 202);
+  assert.deepEqual(connector.getObservedMirror('VAPE-POD-MINT-4PK', 'retail-flagship-mn'), {
+    balance: 18,
+    available: 18,
+    asOf: '2026-12-04T18:10:00.000Z',
+  });
+  assert.equal((await receiver.handleRequest(signer.signDelivery({ ...fixture, id: 'evt_pos_ed_1' }, { endpoint }))).status, 200);
+  assert.equal(
+    (await receiver.handleRequest(signer.signDelivery({ ...fixture, id: 'evt_pos_exp' }, { endpoint, created: Math.floor(Date.now() / 1000) - 600 }))).status,
+    401,
+  );
+  assert.equal(
+    (await receiver.handleRequest(signer.signDelivery({ ...fixture, id: 'evt_pos_other', tenantid: 'other', source: '/tenants/other/storefront' }, { endpoint }))).status,
+    403,
+  );
+});
+
+test('createPosAuthClient signs private_key_jwt assertions offline via vendored ConnectorAuthClient', async () => {
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const privateJwk = { ...privateKey.export({ format: 'jwk' }), kid: 'pos-key-1', alg: 'ES256' };
+  let capturedForm = '';
+  const auth = createPosAuthClient({
+    origin: 'https://store.example.com',
+    tenant: 'acme',
+    clientId: 'app_pos_example_01',
+    privateKey: privateJwk,
+    kid: 'pos-key-1',
+    fetchImpl: async (_url, init) => {
+      capturedForm = String(init.body);
+      return new Response(
+        JSON.stringify({ access_token: 'EXAMPLE_ACCESS_TOKEN', token_type: 'Bearer', expires_in: 900 }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    },
+  });
+  const token = await auth.getAccessToken();
+  assert.equal(token, 'EXAMPLE_ACCESS_TOKEN');
+  assert.match(capturedForm, /client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer/);
+  assert.doesNotMatch(capturedForm, /client_secret=/);
+});

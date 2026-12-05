@@ -39,7 +39,8 @@
   [inventory WMS](./apps/private/recipes/inventory-sync-wms/),
   [fulfillment label station](./apps/private/recipes/fulfillment-label-station/),
   [multi-supplier dropship](./apps/private/recipes/dropship-multi-supplier/),
-  [accounting ERP](./apps/private/recipes/accounting-erp-sync/), and
+  [accounting ERP](./apps/private/recipes/accounting-erp-sync/),
+  [POS inventory sync](./apps/private/recipes/pos-inventory-sync/), and
   [fulfillment connector](./apps/private/samples/fulfillment-connector/).
   New reference recipes:
   - [marketing-esp-sync](./apps/private/recipes/marketing-esp-sync/)

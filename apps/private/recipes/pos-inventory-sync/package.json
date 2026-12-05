@@ -1,0 +1,12 @@
+{
+  "name": "storefront-private-app-recipe-pos-inventory-sync",
+  "private": true,
+  "type": "module",
+  "description": "Reusable POS inventory sync connector recipe (Lightspeed Retail, KORONA POS, Clover) targeting POST /api/apps/v1/inventory/pos-sync with vendored connector-kit.",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node index.mjs",
+    "self-test": "node index.mjs --self-test",
+    "test": "node --test test/*.test.mjs"
+  }
+}

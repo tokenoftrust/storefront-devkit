@@ -1,0 +1,21 @@
+{
+  "eventType": "STOCK_ADJUSTMENT",
+  "number": "KRN-ADJ-2026-004",
+  "bookingType": "ADJUSTMENT",
+  "bookingTime": "2026-12-04T18:06:00.000Z",
+  "organizationalUnit": { "number": "STORE-WI-02" },
+  "pointOfSale": { "number": "KRN-POS-02" },
+  "cashier": { "name": "Example Manager", "email": "manager@example.org" },
+  "items": [
+    {
+      "quantityDelta": -2,
+      "bookingType": "ADJUSTMENT",
+      "product": { "number": "VAPE-POD-MINT-4PK" }
+    },
+    {
+      "quantityDelta": 5,
+      "bookingType": "ADJUSTMENT",
+      "product": { "number": "VAPE-MOD-PRO-200" }
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "eventType": "sale.complete",
+  "saleID": "900142",
+  "registerID": "LS-REG-01",
+  "shopID": "LS-SHOP-MN",
+  "completeTime": "2026-12-04T18:00:00.000Z",
+  "Customer": {
+    "firstName": "Example",
+    "lastName": "Example-Shopper",
+    "Contact": {
+      "Emails": [{ "address": "shopper@example.com" }],
+      "Phones": [{ "number": "+12025550142" }],
+      "Addresses": [{ "address1": "Example Street 1", "city": "Minneapolis", "state": "MN" }]
+    }
+  },
+  "Employee": {
+    "firstName": "Example",
+    "lastName": "Example-Cashier",
+    "email": "cashier@example.org"
+  },
+  "SalePayments": [{ "paymentType": "Credit Card", "last4": "0000" }],
+  "note": "Example register receipt note to strip",
+  "SaleLines": {
+    "SaleLine": [
+      {
+        "unitQuantity": "2",
+        "Item": { "customSku": "VAPE-POD-MINT-4PK", "systemSku": "SYS-1001" }
+      },
+      {
+        "unitQuantity": "1",
+        "Item": { "customSku": "VAPE-MOD-PRO-200", "systemSku": "SYS-1002" }
+      }
+    ]
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "eventType": "order.paid",
+  "id": "ORD-CLV-7710",
+  "merchant": { "id": "CLV-MERCH-MN" },
+  "device": { "id": "CLV-DEV-09" },
+  "clientCreatedTime": 1796407500000,
+  "customers": [
+    {
+      "firstName": "Example",
+      "lastName": "Example-Patron",
+      "emailAddresses": [{ "emailAddress": "patron@example.com" }],
+      "phoneNumbers": [{ "phoneNumber": "+12025550155" }]
+    }
+  ],
+  "employee": {
+    "name": "Example Associate",
+    "email": "associate@example.org"
+  },
+  "note": "Example customer note",
+  "lineItems": {
+    "elements": [
+      { "item": { "sku": "VAPE-POD-MINT-4PK" }, "quantity": 2 },
+      { "item": { "sku": "VAPE-MOD-PRO-200" }, "unitQty": 1000 }
+    ]
+  }
+}
