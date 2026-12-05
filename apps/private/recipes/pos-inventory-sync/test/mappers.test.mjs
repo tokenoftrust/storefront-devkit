@@ -195,6 +195,8 @@ test('Clover mapper normalizes epoch-ms timestamps, unitQty thousandths, refunds
       mapCloverWebhook(
         {
           id: 'ORD-FRAC-1',
+          state: 'locked',
+          paymentState: 'PAID',
           merchant: { id: 'CLV-MERCH-MN' },
           createdTime: 1796407500000,
           lineItems: { elements: [{ item: { sku: 'BULK-LOOSE-LEAF' }, unitQty: 1500 }] },
@@ -345,6 +347,8 @@ test('strict wire types, null fields, blank/boolean quantities, untrusted keys, 
   const clvNullQty = mapCloverWebhook(
     {
       id: 'ORD-NULL-QTY',
+      state: 'locked',
+      paymentState: 'PAID',
       merchant: { id: 'CLV-MERCH-MN' },
       createdTime: 1796407500000,
       lineItems: {
@@ -514,42 +518,57 @@ test('Clover real appId/merchants webhook notification adapter hydrates orders, 
   assert.equal(syncMapped.locationId, 'retail-flagship-mn');
   assert.equal(syncMapped.occurredAt, new Date(1796407200000).toISOString());
 
-  // Non-finalized Clover orders (state:'open', paymentState:'OPEN') are suppressed in mapCloverNotification
-  // and rejected fail-closed in direct mapCloverWebhook
-  const openResults = await mapCloverNotification(
+  // Non-finalized, voided, manual CREDITED (without line-level returns), and ambiguous Clover orders
+  // are suppressed in mapCloverNotification and rejected fail-closed in direct mapCloverWebhook
+  for (const suppressedOrder of [
     {
-      appId: 'APPFIXTURE',
-      merchants: {
-        MERCHANTFIXTURE: [{ objectId: 'O:OPEN-ORD-1', type: 'CREATE', ts: 1796407200000 }],
-      },
+      id: 'OPEN-ORD-1',
+      state: 'open',
+      paymentState: 'OPEN',
+      createdTime: 1796407200000,
+      lineItems: { elements: [{ item: { sku: 'VAPE-POD-MINT-4PK' }, quantity: 1 }] },
     },
     {
-      registerToLocationMap: { MERCHANTFIXTURE: 'retail-flagship-mn' },
-      resolveOrder: async () => ({
-        id: 'OPEN-ORD-1',
-        state: 'open',
-        paymentState: 'OPEN',
-        createdTime: 1796407200000,
-        lineItems: { elements: [{ item: { sku: 'VAPE-POD-MINT-4PK' }, quantity: 1 }] },
-      }),
+      id: 'VOID-ORD-1',
+      state: 'voided',
+      createdTime: 1796407200000,
+      lineItems: { elements: [{ item: { sku: 'VAPE-POD-MINT-4PK' }, quantity: 1 }] },
     },
-  );
-  assert.deepEqual(openResults, []);
-  assert.throws(
-    () =>
-      mapCloverWebhook(
-        {
-          id: 'OPEN-ORD-1',
-          merchant: { id: 'MERCHANTFIXTURE' },
-          state: 'open',
-          paymentState: 'OPEN',
-          createdTime: 1796407200000,
-          lineItems: { elements: [{ item: { sku: 'VAPE-POD-MINT-4PK' }, quantity: 1 }] },
+    {
+      id: 'CREDITED-ORD-1',
+      state: 'locked',
+      paymentState: 'CREDITED',
+      createdTime: 1796407200000,
+      lineItems: { elements: [{ item: { sku: 'VAPE-POD-MINT-4PK' }, quantity: 1 }] },
+    },
+    {
+      id: 'AMBIGUOUS-ORD-1',
+      createdTime: 1796407200000,
+      lineItems: { elements: [{ item: { sku: 'VAPE-POD-MINT-4PK' }, quantity: 1 }] },
+    },
+  ]) {
+    const suppressed = await mapCloverNotification(
+      {
+        appId: 'APPFIXTURE',
+        merchants: {
+          MERCHANTFIXTURE: [{ objectId: `O:${suppressedOrder.id}`, type: 'UPDATE', ts: 1796407200000 }],
         },
-        { registerToLocationMap: { MERCHANTFIXTURE: 'retail-flagship-mn' } },
-      ),
-    (err) => err instanceof PosMapperError && err.code === 'clover_order_not_finalized',
-  );
+      },
+      {
+        registerToLocationMap: { MERCHANTFIXTURE: 'retail-flagship-mn' },
+        resolveOrder: async () => suppressedOrder,
+      },
+    );
+    assert.deepEqual(suppressed, [], `expected suppression for ${suppressedOrder.id}`);
+    assert.throws(
+      () =>
+        mapCloverWebhook(
+          { ...suppressedOrder, merchant: { id: 'MERCHANTFIXTURE' } },
+          { registerToLocationMap: { MERCHANTFIXTURE: 'retail-flagship-mn' } },
+        ),
+      (err) => err instanceof PosMapperError && err.code === 'clover_order_not_finalized',
+    );
+  }
 
   // Unhydrated raw notification fails closed with explicit clover_hydration_required (not invalid_external_tx_id)
   assert.throws(

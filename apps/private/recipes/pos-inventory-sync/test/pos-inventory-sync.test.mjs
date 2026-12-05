@@ -484,3 +484,111 @@ test('Clover open -> paid -> duplicate -> partial refunds -> duplicate lifecycle
   assert.notEqual(fullRefundAfter[0].response.idempotencyKey, fullRefundSimple[0].response.idempotencyKey);
   assert.equal(sim.getBalance('VAPE-POD-MINT-4PK', 'retail-flagship-mn'), 20);
 });
+
+test('Clover historical line.refunded:true with discrete refund record preserves sale -1 leg in both live and refund-first replay without double-restock or 409 conflict', async () => {
+  // Scenario A: live order PAID first, then PARTIALLY_REFUNDED with line.refunded:true + discrete refund record
+  const simLive = createSimulatedPosGateway();
+  const connLive = createPosInventoryConnector({
+    baseUrl: 'https://store.example.com',
+    tenant: 'acme',
+    accessToken: 'EXAMPLE_TOKEN',
+    fetchImpl: simLive.fetchImpl,
+    registerToLocationMap: { 'CLV-MERCH-MN': 'retail-flagship-mn' },
+  });
+  await connLive.upsertLocation('retail-flagship-mn', {
+    name: 'Example Flagship Retail (MN)',
+    kind: 'retail',
+    isFulfillable: true,
+    status: 'active',
+  });
+  simLive.seedSku('VAPE-POD-MINT-4PK', 'retail-flagship-mn', { balance: 10 });
+
+  const paidSnapshot = {
+    id: 'ORD-HIST-1',
+    state: 'locked',
+    paymentState: 'PAID',
+    createdTime: 1796407000000,
+    lineItems: { elements: [{ item: { sku: 'VAPE-POD-MINT-4PK' }, quantity: 1, refunded: false }] },
+  };
+  const refundedSnapshot = {
+    id: 'ORD-HIST-1',
+    state: 'locked',
+    paymentState: 'PARTIALLY_REFUNDED',
+    createdTime: 1796407000000,
+    modifiedTime: 1796407100000,
+    lineItems: { elements: [{ item: { sku: 'VAPE-POD-MINT-4PK' }, quantity: 1, refunded: true }] },
+    refunds: {
+      elements: [
+        {
+          id: 'REF-HIST-1',
+          createdTime: 1796407100000,
+          lineItems: { elements: [{ item: { sku: 'VAPE-POD-MINT-4PK' }, quantity: 1 }] },
+        },
+      ],
+    },
+  };
+  const notif = (ts) => ({
+    appId: 'APP-EXAMPLE-01',
+    merchants: { 'CLV-MERCH-MN': [{ objectId: 'O:ORD-HIST-1', type: 'UPDATE', ts }] },
+  });
+
+  const livePaid = await connLive.ingestCloverNotification(notif(1796407000000), {
+    resolveOrder: async () => paidSnapshot,
+  });
+  assert.equal(livePaid.length, 1);
+  assert.equal(livePaid[0].response.status, 201);
+  assert.deepEqual(livePaid[0].payload.items, [{ sku: 'VAPE-POD-MINT-4PK', quantityDelta: -1, kind: 'sale' }]);
+  assert.equal(simLive.getBalance('VAPE-POD-MINT-4PK', 'retail-flagship-mn'), 9);
+
+  const liveRefund = await connLive.ingestCloverNotification(notif(1796407100000), {
+    resolveOrder: async () => refundedSnapshot,
+  });
+  assert.equal(liveRefund.length, 2);
+  // Sale leg stays -1 (replays 200 without 409 conflict!), refund leg posts +1 (201) -> net balance 10
+  assert.deepEqual(liveRefund[0].payload.items, [{ sku: 'VAPE-POD-MINT-4PK', quantityDelta: -1, kind: 'sale' }]);
+  assert.equal(liveRefund[0].response.status, 200);
+  assert.equal(liveRefund[0].response.body.replayed, true);
+  assert.deepEqual(liveRefund[1].payload.items, [{ sku: 'VAPE-POD-MINT-4PK', quantityDelta: 1, kind: 'return' }]);
+  assert.equal(liveRefund[1].response.status, 201);
+  assert.equal(simLive.getBalance('VAPE-POD-MINT-4PK', 'retail-flagship-mn'), 10);
+
+  // Scenario B: refund snapshot arrives FIRST (out-of-order), followed by delayed PAID snapshot & duplicate refund
+  const simRefundFirst = createSimulatedPosGateway();
+  const connRefundFirst = createPosInventoryConnector({
+    baseUrl: 'https://store.example.com',
+    tenant: 'acme',
+    accessToken: 'EXAMPLE_TOKEN',
+    fetchImpl: simRefundFirst.fetchImpl,
+    registerToLocationMap: { 'CLV-MERCH-MN': 'retail-flagship-mn' },
+  });
+  await connRefundFirst.upsertLocation('retail-flagship-mn', {
+    name: 'Example Flagship Retail (MN)',
+    kind: 'retail',
+    isFulfillable: true,
+    status: 'active',
+  });
+  simRefundFirst.seedSku('VAPE-POD-MINT-4PK', 'retail-flagship-mn', { balance: 10 });
+
+  const firstRefundArrival = await connRefundFirst.ingestCloverNotification(notif(1796407100000), {
+    resolveOrder: async () => refundedSnapshot,
+  });
+  assert.equal(firstRefundArrival.length, 2);
+  assert.equal(firstRefundArrival[0].response.status, 201); // original -1 sale committed (10 -> 9)
+  assert.equal(firstRefundArrival[1].response.status, 201); // +1 return committed (9 -> 10, NO double-restock to 12!)
+  assert.equal(simRefundFirst.getBalance('VAPE-POD-MINT-4PK', 'retail-flagship-mn'), 10);
+
+  // Delayed PAID snapshot replays 200 with zero balance drift
+  const delayedPaid = await connRefundFirst.ingestCloverNotification(notif(1796407000000), {
+    resolveOrder: async () => paidSnapshot,
+  });
+  assert.equal(delayedPaid[0].response.status, 200);
+  assert.equal(delayedPaid[0].response.body.replayed, true);
+  assert.equal(simRefundFirst.getBalance('VAPE-POD-MINT-4PK', 'retail-flagship-mn'), 10);
+
+  // Duplicate refund snapshot replays both legs 200 with zero balance drift
+  const dupRefund = await connRefundFirst.ingestCloverNotification(notif(1796407105000), {
+    resolveOrder: async () => refundedSnapshot,
+  });
+  assert.ok(dupRefund.every((entry) => entry.response.status === 200 && entry.response.body.replayed === true));
+  assert.equal(simRefundFirst.getBalance('VAPE-POD-MINT-4PK', 'retail-flagship-mn'), 10);
+});
