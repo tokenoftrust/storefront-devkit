@@ -47,7 +47,7 @@ if (!check) {
     writeFileSync(dest, readFileSync(join(source, name)));
   }
   const files = Object.fromEntries(expected.map((name) => [name, hash(readFileSync(join(target, name)))]));
-  writeFileSync(metadataPath, `${JSON.stringify({ contractRelease: '1.8.1', sourceSha: pinnedSha, files, ...(overlayMeta ? { localOverlays: overlayMeta } : {}) }, null, 2)}\n`);
+  writeFileSync(metadataPath, `${JSON.stringify({ contractRelease: '1.8.1', sourceSha: pinnedSha, files }, null, 2)}\n`);
   console.log(`synced ${expected.length} files from pinned source ${pinnedSha}`);
 } else {
   if (!existsSync(metadataPath)) throw new Error('sync metadata missing');
