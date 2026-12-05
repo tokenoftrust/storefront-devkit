@@ -3,8 +3,13 @@
 // 1. Real Clover POS app webhook notifications (`{ appId, merchants: { [merchantId]: [{ objectId, type, ts }] } }`)
 //    via bounded `parseCloverWebhookNotification` + `mapCloverNotification(..., { resolveOrder })`
 //    (or synchronous `hydratedOrders` lookup on `mapCloverWebhook`).
+//    Accepts Clover's documented single- and multi-letter entity tokens (e.g. O:, I:, IC:, IG:, C:, P:),
+//    skipping non-inventory tokens, suppressing non-finalized (`open`/`OPEN`) orders, and scoping
+//    `externalTxId` to merchant + movement kind (+ refund record id) so open->paid->refund transitions
+//    never collide while duplicate deliveries replay idempotently.
 // 2. Hydrated Clover order/refund/adjustment payloads and batch exports (`{ elements }`, `{ orders }`).
 // Normalizes Unix epoch-ms timestamps into strict ISO-8601 UTC and strips all shopper/cashier PII.
+import { createHash } from 'node:crypto';
 import {
   PosMapperError,
   buildChunkedPosSyncPayloads,
@@ -18,8 +23,11 @@ import {
   EXTERNAL_TX_ID_RE,
 } from './shared.mjs';
 
-const CLOVER_OBJECT_ID_RE = /^([A-Z]):([A-Za-z0-9._:-]{1,120})$/;
+// Clover webhooks use 1..4 uppercase letter entity prefixes (e.g. O:, I:, IC:, IG:, IM:, CA:, C:, P:, A:, E:, M:).
+const CLOVER_OBJECT_ID_RE = /^([A-Z]{1,4}):([A-Za-z0-9._:-]{1,120})$/;
 const CLOVER_EVENT_TYPES = new Set(['CREATE', 'UPDATE', 'DELETE']);
+const NON_FINALIZED_PAYMENT_STATES = new Set(['OPEN', 'UNPAID', 'PARTIALLY_PAID']);
+const FINALIZED_PAYMENT_STATES = new Set(['PAID', 'REFUNDED', 'PARTIALLY_REFUNDED', 'CREDITED']);
 const DEFAULT_MAX_MERCHANTS = 50;
 const DEFAULT_MAX_EVENTS_PER_MERCHANT = 250;
 
@@ -29,6 +37,92 @@ function extractCloverLines(raw) {
   if (Array.isArray(raw?.adjustments)) return raw.adjustments;
   if (Array.isArray(raw?.items)) return raw.items;
   return [];
+}
+
+function extractCloverRefundRecords(raw) {
+  const list = Array.isArray(raw?.refunds?.elements)
+    ? raw.refunds.elements
+    : Array.isArray(raw?.refunds)
+      ? raw.refunds
+      : [];
+  return list.filter((entry) => isPlainObject(entry));
+}
+
+function isCloverAdjustmentEvent(raw) {
+  const eventType = String(raw?.eventType ?? raw?.type ?? '').toLowerCase();
+  return (
+    eventType.includes('inventory') ||
+    eventType.includes('adjust') ||
+    raw?.kind === 'adjustment' ||
+    Array.isArray(raw?.adjustments)
+  );
+}
+
+/**
+ * Returns true when a hydrated Clover order/adjustment is finalized for inventory posting.
+ * Non-finalized Clover orders (`state: "open"` or `paymentState: "OPEN" | "UNPAID" | "PARTIALLY_PAID"`)
+ * return false so in-progress register carts never decrement stock before payment or refund.
+ */
+export function isCloverOrderFinalized(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  if (isCloverAdjustmentEvent(raw)) return true;
+
+  const eventType = String(raw.eventType ?? raw.type ?? '').toLowerCase();
+  const state = String(raw.state ?? '').toLowerCase();
+  const paymentState = String(raw.paymentState ?? '').toUpperCase();
+
+  if (NON_FINALIZED_PAYMENT_STATES.has(paymentState)) return false;
+  if (state === 'open') {
+    if (FINALIZED_PAYMENT_STATES.has(paymentState)) return true;
+    if (raw.refunded === true || eventType.includes('paid') || eventType.includes('refund')) return true;
+    return false;
+  }
+  return true;
+}
+
+function deriveCloverMovementTxId({ merchantId, movementKind, orderId, refundId }) {
+  const cleanOrderId = normalizeIdentifier(orderId, {
+    field: 'externalTxId',
+    regex: EXTERNAL_TX_ID_RE,
+    code: 'invalid_external_tx_id',
+  });
+  const cleanMerchantId =
+    merchantId !== undefined && merchantId !== null && String(merchantId).trim() !== ''
+      ? normalizeIdentifier(merchantId, {
+          field: 'merchantId',
+          regex: EXTERNAL_TX_ID_RE,
+          code: 'invalid_external_tx_id',
+        })
+      : null;
+  const cleanRefundId =
+    refundId !== undefined && refundId !== null && String(refundId).trim() !== ''
+      ? normalizeIdentifier(refundId, {
+          field: 'refundId',
+          regex: EXTERNAL_TX_ID_RE,
+          code: 'invalid_external_tx_id',
+        })
+      : null;
+
+  const parts = ['clv'];
+  if (cleanMerchantId) parts.push(cleanMerchantId);
+  parts.push(movementKind);
+  parts.push(cleanOrderId);
+  if (cleanRefundId) parts.push(cleanRefundId);
+
+  const direct = parts.join(':');
+  if (direct.length <= 128 && EXTERNAL_TX_ID_RE.test(direct)) {
+    return direct;
+  }
+
+  // Bounded deterministic fallback preserving full-input entropy when merchant+order+refund > 128 chars.
+  const digest = createHash('sha256')
+    .update(`clover-tx/v1:${direct}`)
+    .digest('hex')
+    .slice(0, 32);
+  const head = `clv:${movementKind}:`;
+  const maxBody = 128 - head.length - 1 - digest.length;
+  const prefix = cleanOrderId.slice(0, Math.max(0, maxBody));
+  return prefix ? `${head}${prefix}:${digest}` : `${head}${digest}`;
 }
 
 function classifyCloverLine(line, { isRefundOrder, isAdjustmentEvent }) {
@@ -74,30 +168,7 @@ function classifyCloverLine(line, { isRefundOrder, isAdjustmentEvent }) {
   return { sku, quantityDelta: -magnitude, kind: 'sale' };
 }
 
-function extractBaseFields(raw, options = {}) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new PosMapperError('invalid_payload', 'Clover payload must be an object');
-  }
-  const eventType = String(raw.eventType ?? raw.type ?? '').toLowerCase();
-  const isAdjustmentEvent =
-    eventType.includes('inventory') ||
-    eventType.includes('adjust') ||
-    raw.kind === 'adjustment' ||
-    Array.isArray(raw.adjustments);
-  const isRefundOrder =
-    eventType.includes('refund') ||
-    eventType.includes('return') ||
-    raw.refunded === true ||
-    String(raw.state ?? '').toLowerCase() === 'refunded';
-
-  const rawTxId = raw.id ?? raw.orderId ?? raw.externalTxId;
-  const externalTxId = normalizeIdentifier(rawTxId, {
-    field: 'externalTxId',
-    regex: EXTERNAL_TX_ID_RE,
-    code: 'invalid_external_tx_id',
-    prefix: 'clv-',
-  });
-
+function resolveCommonContext(raw, options = {}) {
   const rawRegKey = raw.device?.id ?? raw.deviceId ?? raw.registerId;
   const registerId =
     rawRegKey !== undefined && rawRegKey !== null && String(rawRegKey).trim() !== ''
@@ -116,6 +187,47 @@ function extractBaseFields(raw, options = {}) {
     locationId: raw.locationId,
     registerToLocationMap: options.registerToLocationMap,
     defaultLocationId: options.defaultLocationId,
+  });
+
+  return { registerId, storeId, locationId };
+}
+
+function extractBaseFields(raw, options = {}) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new PosMapperError('invalid_payload', 'Clover payload must be an object');
+  }
+  if (!isCloverOrderFinalized(raw)) {
+    throw new PosMapperError(
+      'clover_order_not_finalized',
+      'Clover order is still open/unpaid and must not post inventory movements until paid or refunded',
+    );
+  }
+  const eventType = String(raw.eventType ?? raw.type ?? '').toLowerCase();
+  const paymentState = String(raw.paymentState ?? '').toUpperCase();
+  const isAdjustmentEvent = isCloverAdjustmentEvent(raw);
+  const isRefundOrder =
+    !isAdjustmentEvent &&
+    (eventType.includes('refund') ||
+      eventType.includes('return') ||
+      raw.refunded === true ||
+      String(raw.state ?? '').toLowerCase() === 'refunded' ||
+      paymentState === 'REFUNDED');
+
+  const rawTxId = raw.id ?? raw.orderId ?? raw.externalTxId;
+  const { registerId, storeId, locationId } = resolveCommonContext(raw, options);
+
+  const refundRecords = extractCloverRefundRecords(raw);
+  const explicitRefundId =
+    raw.refundId ??
+    raw.refund?.id ??
+    (isRefundOrder && refundRecords.length === 1 ? refundRecords[0].id : undefined);
+
+  const movementKind = isAdjustmentEvent ? 'adj' : isRefundOrder ? 'refund' : 'sale';
+  const externalTxId = deriveCloverMovementTxId({
+    merchantId: storeId,
+    movementKind,
+    orderId: rawTxId,
+    refundId: isRefundOrder ? explicitRefundId : undefined,
   });
 
   const occurredAt =
@@ -138,6 +250,86 @@ function extractBaseFields(raw, options = {}) {
 }
 
 /**
+ * Extracts one or more closed-schema movement specs for a finalized Clover record.
+ * - Non-finalized (`open` / `OPEN`) orders return `[]` (suppressed).
+ * - Orders carrying discrete `refunds` records with their own `id` and `lineItems` emit
+ *   the sale movement (when line items exist) plus one distinct `refund:<orderId>:<refundId>`
+ *   movement per refund record, so open -> paid -> partial refund 1 -> partial refund 2
+ *   stays conflict-free and idempotent on duplicate delivery.
+ */
+function extractCloverMovements(raw, options = {}) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new PosMapperError('invalid_payload', 'Clover payload must be an object');
+  }
+  if (!isCloverOrderFinalized(raw)) {
+    return [];
+  }
+
+  const isAdjustmentEvent = isCloverAdjustmentEvent(raw);
+  const refundRecords = !isAdjustmentEvent ? extractCloverRefundRecords(raw) : [];
+  const refundRecordsWithLines = refundRecords.filter(
+    (rec) => rec.id != null && extractCloverLines(rec).length > 0,
+  );
+
+  if (refundRecordsWithLines.length > 0) {
+    const rawOrderId = raw.id ?? raw.orderId ?? raw.externalTxId;
+    const { registerId, storeId, locationId } = resolveCommonContext(raw, options);
+    const movements = [];
+
+    const orderLines = extractCloverLines(raw)
+      .map((line) => classifyCloverLine(line, { isRefundOrder: false, isAdjustmentEvent: false }))
+      .filter(Boolean);
+    if (orderLines.length > 0) {
+      movements.push({
+        base: {
+          posProvider: 'clover',
+          externalTxId: deriveCloverMovementTxId({
+            merchantId: storeId,
+            movementKind: 'sale',
+            orderId: rawOrderId,
+          }),
+          ...(registerId !== undefined ? { registerId } : {}),
+          locationId,
+          occurredAt: raw.clientCreatedTime ?? raw.createdTime ?? raw.modifiedTime ?? raw.occurredAt,
+        },
+        items: orderLines,
+      });
+    }
+
+    for (const refund of refundRecordsWithLines) {
+      const refundLines = extractCloverLines(refund)
+        .map((line) => classifyCloverLine(line, { isRefundOrder: true, isAdjustmentEvent: false }))
+        .filter(Boolean);
+      if (refundLines.length === 0) continue;
+      movements.push({
+        base: {
+          posProvider: 'clover',
+          externalTxId: deriveCloverMovementTxId({
+            merchantId: storeId,
+            movementKind: 'refund',
+            orderId: rawOrderId,
+            refundId: refund.id,
+          }),
+          ...(registerId !== undefined ? { registerId } : {}),
+          locationId,
+          occurredAt:
+            refund.clientCreatedTime ??
+            refund.createdTime ??
+            refund.occurredAt ??
+            raw.modifiedTime ??
+            raw.createdTime ??
+            raw.occurredAt,
+        },
+        items: refundLines,
+      });
+    }
+    return movements;
+  }
+
+  return [extractBaseFields(raw, options)];
+}
+
+/**
  * Returns true when `raw` matches Clover's app webhook notification envelope
  * (`{ appId, merchants: { [merchantId]: [{ objectId, type, ts }, ...] } }`).
  */
@@ -152,8 +344,8 @@ export function isCloverWebhookNotification(raw) {
 /**
  * Parses and bounds a verified Clover POS app webhook notification envelope into
  * deduplicated inventory-relevant pointers (`O:` orders and `I:` inventory items).
- * Non-inventory entity notifications (such as `C:` customer events) are ignored without
- * retaining any customer identifiers.
+ * Documented multi-letter and non-inventory tokens (e.g. `IC:` category, `IG:` modifier group,
+ * `C:` customer, `P:` payment, `A:` app) are accepted and skipped cleanly without failing the envelope.
  */
 export function parseCloverWebhookNotification(
   rawNotification,
@@ -213,7 +405,7 @@ export function parseCloverWebhookNotification(
       }
       const occurredAt = normalizeOccurredAt(entry.ts);
       const [, prefix, entityId] = match;
-      // Only hydrate orders (`O:`) and inventory updates (`I:`); ignore customer (`C:`), app (`A:`), etc.
+      // Only hydrate orders (`O:`) and inventory item updates (`I:`); skip IC:/IG:/C:/P:/A:/E:/M: etc.
       if (prefix !== 'O' && prefix !== 'I') continue;
       if (eventType === 'DELETE') continue;
 
@@ -238,9 +430,10 @@ export function parseCloverWebhookNotification(
 
 /**
  * Bounded async adapter for real Clover POS app webhook notifications (`{ appId, merchants }`).
- * Parses verified pointer notifications, hydrates each order (`O:<orderId>`) via caller-supplied
- * `resolveOrder` (and optional `resolveInventoryAdjustment` for `I:<itemId>`), strips all PII,
- * and returns closed-schema `POST /api/apps/v1/inventory/pos-sync` payloads.
+ * Parses verified pointer notifications, skips non-inventory tokens (including multi-letter tokens
+ * like `IC:`), hydrates each order (`O:<orderId>`) via caller-supplied `resolveOrder`, suppresses
+ * non-finalized (`open`/`OPEN`) orders, strips all PII, and returns closed-schema
+ * `POST /api/apps/v1/inventory/pos-sync` payloads with merchant- and movement-scoped `externalTxId`s.
  */
 export async function mapCloverNotification(
   rawNotification,
@@ -291,26 +484,30 @@ export async function mapCloverNotification(
       ...hydrated,
       id: hydrated.id ?? hydrated.orderId ?? ev.entityId,
       merchant: hydrated.merchant ?? { id: ev.merchantId },
-      occurredAt: hydrated.clientCreatedTime ?? hydrated.createdTime ?? hydrated.modifiedTime ?? hydrated.occurredAt ?? ev.occurredAt,
+      occurredAt:
+        hydrated.clientCreatedTime ??
+        hydrated.createdTime ??
+        hydrated.modifiedTime ??
+        hydrated.occurredAt ??
+        ev.occurredAt,
     };
-    const { base, items } = extractBaseFields(enriched, {
+    const movements = extractCloverMovements(enriched, {
       registerToLocationMap,
       defaultLocationId,
     });
-    payloads.push(...buildChunkedPosSyncPayloads(base, items));
+    for (const { base, items } of movements) {
+      payloads.push(...buildChunkedPosSyncPayloads(base, items));
+    }
   }
 
   return payloads;
 }
 
 /**
- * Maps a single hydrated Clover order/refund/adjustment payload into one closed
+ * Maps a single finalized hydrated Clover order/refund/adjustment payload into one closed
  * `POST /api/apps/v1/inventory/pos-sync` request object.
- * If passed a raw Clover `{ appId, merchants }` pointer notification:
- * - Resolves synchronously when `options.hydratedOrders` supplies the matching order record(s)
- *   (requiring a single resolvable order for this single-payload entry point).
- * - Otherwise fails closed with `clover_hydration_required` directing callers to
- *   `mapCloverNotification(..., { resolveOrder })`.
+ * Fails closed with `clover_order_not_finalized` on `open`/`OPEN` orders, and with
+ * `clover_hydration_required` on raw `{ appId, merchants }` notifications without `hydratedOrders`.
  * Drops all customers, employee, cardTransaction, payment, and note fields.
  */
 export function mapCloverWebhook(rawPayload, options = {}) {
@@ -350,7 +547,12 @@ export function mapCloverWebhook(rawPayload, options = {}) {
       ...hydrated,
       id: hydrated.id ?? hydrated.orderId ?? ev.entityId,
       merchant: hydrated.merchant ?? { id: ev.merchantId },
-      occurredAt: hydrated.clientCreatedTime ?? hydrated.createdTime ?? hydrated.modifiedTime ?? hydrated.occurredAt ?? ev.occurredAt,
+      occurredAt:
+        hydrated.clientCreatedTime ??
+        hydrated.createdTime ??
+        hydrated.modifiedTime ??
+        hydrated.occurredAt ??
+        ev.occurredAt,
     };
     const { base, items } = extractBaseFields(enriched, options);
     return buildClosedPosSyncPayload({ ...base, items });
@@ -362,7 +564,8 @@ export function mapCloverWebhook(rawPayload, options = {}) {
 
 /**
  * Maps a Clover POS batch payload (`{ elements: [...] }`, `{ orders: [...] }`, or array)
- * into closed `POST /api/apps/v1/inventory/pos-sync` payloads.
+ * into closed `POST /api/apps/v1/inventory/pos-sync` payloads, suppressing non-finalized
+ * (`open`/`OPEN`) orders and splitting discrete refund records cleanly.
  */
 export function mapCloverBatch(rawBatch, options = {}) {
   const records = Array.isArray(rawBatch)
@@ -377,8 +580,10 @@ export function mapCloverBatch(rawBatch, options = {}) {
   }
   const payloads = [];
   for (const record of records) {
-    const { base, items } = extractBaseFields(record, options);
-    payloads.push(...buildChunkedPosSyncPayloads(base, items));
+    const movements = extractCloverMovements(record, options);
+    for (const { base, items } of movements) {
+      payloads.push(...buildChunkedPosSyncPayloads(base, items));
+    }
   }
   return payloads;
 }

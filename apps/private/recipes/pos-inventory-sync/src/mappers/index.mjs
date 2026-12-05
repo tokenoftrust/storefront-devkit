@@ -31,6 +31,7 @@ export {
 export { mapLightspeedWebhook, mapLightspeedBatch } from './lightspeed.mjs';
 export { mapKoronaWebhook, mapKoronaBatch } from './korona.mjs';
 export {
+  isCloverOrderFinalized,
   isCloverWebhookNotification,
   mapCloverBatch,
   mapCloverNotification,

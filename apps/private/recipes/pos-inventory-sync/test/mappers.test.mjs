@@ -171,7 +171,7 @@ test('Clover mapper normalizes epoch-ms timestamps, unitQty thousandths, refunds
   assertStrictlyClosedAndPiiFree(sale);
   assert.deepEqual(sale, {
     posProvider: 'clover',
-    externalTxId: 'clv-ORD-CLV-7710',
+    externalTxId: 'clv:CLV-MERCH-MN:sale:ORD-CLV-7710',
     registerId: 'dev-CLV-DEV-09',
     locationId: 'retail-flagship-mn',
     occurredAt: new Date(1796407500000).toISOString(),
@@ -481,21 +481,28 @@ test('Clover real appId/merchants webhook notification adapter hydrates orders, 
   assert.equal(resolvedCalls.length, 1);
   assert.equal(payloads.length, 1);
   assertStrictlyClosedAndPiiFree(payloads[0]);
-  assert.equal(payloads[0].externalTxId, 'clv-ORD-CLV-7710');
+  assert.equal(payloads[0].externalTxId, 'clv:CLV-MERCH-MN:sale:ORD-CLV-7710');
   assert.equal(payloads[0].locationId, 'retail-flagship-mn');
 
-  // Sync mapCloverWebhook supports hydratedOrders lookup on real notification shape
+  // Sync mapCloverWebhook supports hydratedOrders lookup on real notification shape (with mixed IC:/C:/P: tokens)
   const syncMapped = mapCloverWebhook(
     {
       appId: 'APPFIXTURE',
       merchants: {
-        MERCHANTFIXTURE: [{ objectId: 'O:ORDERFIXTURE', type: 'UPDATE', ts: 1796407200000 }],
+        MERCHANTFIXTURE: [
+          { objectId: 'IC:CATEGORYFIXTURE', type: 'UPDATE', ts: 1796407199000 },
+          { objectId: 'IG:GROUPFIXTURE', type: 'CREATE', ts: 1796407199500 },
+          { objectId: 'O:ORDERFIXTURE', type: 'UPDATE', ts: 1796407200000 },
+          { objectId: 'P:PAYFIXTURE', type: 'CREATE', ts: 1796407200500 },
+        ],
       },
     },
     {
       registerToLocationMap: { MERCHANTFIXTURE: 'retail-flagship-mn' },
       hydratedOrders: {
         ORDERFIXTURE: {
+          state: 'locked',
+          paymentState: 'PAID',
           lineItems: { elements: [{ item: { sku: 'VAPE-POD-MINT-4PK' }, quantity: 2 }] },
           customers: [{ firstName: 'Example', emailAddresses: [{ emailAddress: 'shopper@example.com' }] }],
         },
@@ -503,9 +510,46 @@ test('Clover real appId/merchants webhook notification adapter hydrates orders, 
     },
   );
   assertStrictlyClosedAndPiiFree(syncMapped);
-  assert.equal(syncMapped.externalTxId, 'clv-ORDERFIXTURE');
+  assert.equal(syncMapped.externalTxId, 'clv:MERCHANTFIXTURE:sale:ORDERFIXTURE');
   assert.equal(syncMapped.locationId, 'retail-flagship-mn');
   assert.equal(syncMapped.occurredAt, new Date(1796407200000).toISOString());
+
+  // Non-finalized Clover orders (state:'open', paymentState:'OPEN') are suppressed in mapCloverNotification
+  // and rejected fail-closed in direct mapCloverWebhook
+  const openResults = await mapCloverNotification(
+    {
+      appId: 'APPFIXTURE',
+      merchants: {
+        MERCHANTFIXTURE: [{ objectId: 'O:OPEN-ORD-1', type: 'CREATE', ts: 1796407200000 }],
+      },
+    },
+    {
+      registerToLocationMap: { MERCHANTFIXTURE: 'retail-flagship-mn' },
+      resolveOrder: async () => ({
+        id: 'OPEN-ORD-1',
+        state: 'open',
+        paymentState: 'OPEN',
+        createdTime: 1796407200000,
+        lineItems: { elements: [{ item: { sku: 'VAPE-POD-MINT-4PK' }, quantity: 1 }] },
+      }),
+    },
+  );
+  assert.deepEqual(openResults, []);
+  assert.throws(
+    () =>
+      mapCloverWebhook(
+        {
+          id: 'OPEN-ORD-1',
+          merchant: { id: 'MERCHANTFIXTURE' },
+          state: 'open',
+          paymentState: 'OPEN',
+          createdTime: 1796407200000,
+          lineItems: { elements: [{ item: { sku: 'VAPE-POD-MINT-4PK' }, quantity: 1 }] },
+        },
+        { registerToLocationMap: { MERCHANTFIXTURE: 'retail-flagship-mn' } },
+      ),
+    (err) => err instanceof PosMapperError && err.code === 'clover_order_not_finalized',
+  );
 
   // Unhydrated raw notification fails closed with explicit clover_hydration_required (not invalid_external_tx_id)
   assert.throws(
