@@ -8,6 +8,7 @@ import {
   assertClosedPosSyncPayload,
   buildChunkedPosSyncPayloads,
   mapCloverBatch,
+  mapCloverNotification,
   mapCloverWebhook,
   mapKoronaBatch,
   mapKoronaWebhook,
@@ -16,6 +17,7 @@ import {
   mapPosBatch,
   mapPosWebhook,
   normalizeOccurredAt,
+  parseCloverWebhookNotification,
   resolveLocationId,
 } from '../src/mappers/index.mjs';
 
@@ -452,5 +454,100 @@ test('strict wire types, null fields, blank/boolean quantities, untrusted keys, 
   assert.throws(
     () => normalizeOccurredAt('2026-02-29T18:00:00Z'),
     (err) => err instanceof PosMapperError && err.code === 'invalid_occurred_at',
+  );
+});
+
+test('Clover real appId/merchants webhook notification adapter hydrates orders, ignores customer events, enforces bounds, and fails closed without resolver', async () => {
+  const notifFixture = loadFixture('clover.notification.json');
+  const hydratedSale = loadFixture('clover.sale.json');
+
+  // Parse ignores C: customer event and retains O: order pointer
+  const parsed = parseCloverWebhookNotification(notifFixture);
+  assert.equal(parsed.appId, 'APP-EXAMPLE-01');
+  assert.equal(parsed.events.length, 1);
+  assert.equal(parsed.events[0].merchantId, 'CLV-MERCH-MN');
+  assert.equal(parsed.events[0].entityKind, 'order');
+  assert.equal(parsed.events[0].entityId, 'ORD-CLV-7710');
+
+  // Async bounded hydration strips all shopper/cashier PII
+  const resolvedCalls = [];
+  const payloads = await mapCloverNotification(notifFixture, {
+    registerToLocationMap: REGISTER_MAP,
+    resolveOrder: async (ref) => {
+      resolvedCalls.push(ref);
+      return hydratedSale;
+    },
+  });
+  assert.equal(resolvedCalls.length, 1);
+  assert.equal(payloads.length, 1);
+  assertStrictlyClosedAndPiiFree(payloads[0]);
+  assert.equal(payloads[0].externalTxId, 'clv-ORD-CLV-7710');
+  assert.equal(payloads[0].locationId, 'retail-flagship-mn');
+
+  // Sync mapCloverWebhook supports hydratedOrders lookup on real notification shape
+  const syncMapped = mapCloverWebhook(
+    {
+      appId: 'APPFIXTURE',
+      merchants: {
+        MERCHANTFIXTURE: [{ objectId: 'O:ORDERFIXTURE', type: 'UPDATE', ts: 1796407200000 }],
+      },
+    },
+    {
+      registerToLocationMap: { MERCHANTFIXTURE: 'retail-flagship-mn' },
+      hydratedOrders: {
+        ORDERFIXTURE: {
+          lineItems: { elements: [{ item: { sku: 'VAPE-POD-MINT-4PK' }, quantity: 2 }] },
+          customers: [{ firstName: 'Example', emailAddresses: [{ emailAddress: 'shopper@example.com' }] }],
+        },
+      },
+    },
+  );
+  assertStrictlyClosedAndPiiFree(syncMapped);
+  assert.equal(syncMapped.externalTxId, 'clv-ORDERFIXTURE');
+  assert.equal(syncMapped.locationId, 'retail-flagship-mn');
+  assert.equal(syncMapped.occurredAt, new Date(1796407200000).toISOString());
+
+  // Unhydrated raw notification fails closed with explicit clover_hydration_required (not invalid_external_tx_id)
+  assert.throws(
+    () =>
+      mapCloverWebhook({
+        appId: 'APPFIXTURE',
+        merchants: {
+          MERCHANTFIXTURE: [{ objectId: 'O:ORDERFIXTURE', type: 'UPDATE', ts: 1796407200000 }],
+        },
+      }),
+    (err) => err instanceof PosMapperError && err.code === 'clover_hydration_required',
+  );
+  await assert.rejects(
+    () => mapCloverNotification(notifFixture, { registerToLocationMap: REGISTER_MAP }),
+    (err) => err instanceof PosMapperError && err.code === 'clover_hydration_required',
+  );
+
+  // Deduplicates repeated (merchantId, objectId) entries and enforces maxEventsPerMerchant bound
+  const deduped = parseCloverWebhookNotification({
+    appId: 'APPFIXTURE',
+    merchants: {
+      MERCHANTFIXTURE: [
+        { objectId: 'O:ORD-1', type: 'CREATE', ts: 1796407200000 },
+        { objectId: 'O:ORD-1', type: 'UPDATE', ts: 1796407201000 },
+      ],
+    },
+  });
+  assert.equal(deduped.events.length, 1);
+  assert.throws(
+    () =>
+      parseCloverWebhookNotification(
+        {
+          appId: 'APPFIXTURE',
+          merchants: {
+            MERCHANTFIXTURE: [
+              { objectId: 'O:ORD-1', type: 'UPDATE', ts: 1796407200000 },
+              { objectId: 'O:ORD-2', type: 'UPDATE', ts: 1796407201000 },
+            ],
+          },
+        },
+        { maxEventsPerMerchant: 1 },
+      ),
+    (err) => err instanceof PosMapperError && err.code === 'invalid_payload',
   );
 });

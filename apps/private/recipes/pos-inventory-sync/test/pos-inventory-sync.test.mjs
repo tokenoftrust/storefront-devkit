@@ -286,3 +286,40 @@ test('chunked 128-char transaction ids sharing a 125-char prefix never collide, 
     await derivePosSyncIdempotencyKey({ tenant: 'acme', posProvider: 'lightspeed', externalTxId: chunkedSameBase[0].externalTxId }),
   );
 });
+
+test('ingestCloverNotification hydrates real Clover pointer notifications and posts idempotently without PII', async () => {
+  const sim = createSimulatedPosGateway();
+  const connector = createPosInventoryConnector({
+    baseUrl: 'https://store.example.com',
+    tenant: 'acme',
+    accessToken: 'EXAMPLE_TOKEN',
+    fetchImpl: sim.fetchImpl,
+    registerToLocationMap: { 'CLV-DEV-09': 'retail-flagship-mn', 'CLV-MERCH-MN': 'retail-flagship-mn' },
+  });
+  await connector.upsertLocation('retail-flagship-mn', {
+    name: 'Example Flagship Retail (MN)',
+    kind: 'retail',
+    isFulfillable: true,
+    status: 'active',
+  });
+  sim.seedSku('VAPE-POD-MINT-4PK', 'retail-flagship-mn', { balance: 15 });
+  sim.seedSku('VAPE-MOD-PRO-200', 'retail-flagship-mn', { balance: 8 });
+
+  const notification = loadFixture('clover.notification.json');
+  const hydrated = loadFixture('clover.sale.json');
+  const first = await connector.ingestCloverNotification(notification, {
+    resolveOrder: async () => hydrated,
+  });
+  assert.equal(first.length, 1);
+  assert.equal(first[0].response.status, 201);
+  assert.equal(sim.getBalance('VAPE-POD-MINT-4PK', 'retail-flagship-mn'), 13);
+
+  // Re-delivery of same Clover pointer notification replays idempotently with 200 and no double decrement
+  const second = await connector.ingestCloverNotification(notification, {
+    resolveOrder: async () => hydrated,
+  });
+  assert.equal(second.length, 1);
+  assert.equal(second[0].response.status, 200);
+  assert.equal(second[0].response.body.replayed, true);
+  assert.equal(sim.getBalance('VAPE-POD-MINT-4PK', 'retail-flagship-mn'), 13);
+});

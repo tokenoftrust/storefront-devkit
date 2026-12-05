@@ -30,7 +30,13 @@ export {
 
 export { mapLightspeedWebhook, mapLightspeedBatch } from './lightspeed.mjs';
 export { mapKoronaWebhook, mapKoronaBatch } from './korona.mjs';
-export { mapCloverWebhook, mapCloverBatch } from './clover.mjs';
+export {
+  isCloverWebhookNotification,
+  mapCloverBatch,
+  mapCloverNotification,
+  mapCloverWebhook,
+  parseCloverWebhookNotification,
+} from './clover.mjs';
 
 export const PROVIDER_MAPPERS = Object.freeze(
   Object.assign(Object.create(null), {

@@ -28,6 +28,7 @@ import {
 import {
   PosMapperError,
   assertClosedPosSyncPayload,
+  mapCloverNotification,
   mapPosBatch,
   mapPosWebhook,
 } from './src/mappers/index.mjs';
@@ -35,7 +36,9 @@ import {
 export {
   PosMapperError,
   assertClosedPosSyncPayload,
+  isCloverWebhookNotification,
   mapCloverBatch,
+  mapCloverNotification,
   mapCloverWebhook,
   mapKoronaBatch,
   mapKoronaWebhook,
@@ -43,6 +46,7 @@ export {
   mapLightspeedWebhook,
   mapPosBatch,
   mapPosWebhook,
+  parseCloverWebhookNotification,
   resolveLocationId,
 } from './src/mappers/index.mjs';
 
@@ -184,6 +188,28 @@ export function createPosInventoryConnector({
       const payloads = mapPosBatch(provider, rawBatch, {
         registerToLocationMap: options.registerToLocationMap ?? registerToLocationMap,
         defaultLocationId: options.defaultLocationId ?? defaultLocationId,
+      });
+      const results = [];
+      for (const payload of payloads) {
+        const response = await this.syncPosPayload(payload);
+        results.push({ payload, response });
+      }
+      return results;
+    },
+
+    /**
+     * Bounded adapter for verified Clover app webhook notifications (`{ appId, merchants }`):
+     * hydrates `O:<orderId>` / `I:<itemId>` pointers via caller-supplied resolvers, strips all
+     * shopper/cashier PII, and posts closed-schema payloads to `POST /api/apps/v1/inventory/pos-sync`.
+     */
+    async ingestCloverNotification(rawNotification, options = {}) {
+      const payloads = await mapCloverNotification(rawNotification, {
+        resolveOrder: options.resolveOrder,
+        resolveInventoryAdjustment: options.resolveInventoryAdjustment,
+        registerToLocationMap: options.registerToLocationMap ?? registerToLocationMap,
+        defaultLocationId: options.defaultLocationId ?? defaultLocationId,
+        maxMerchants: options.maxMerchants,
+        maxEventsPerMerchant: options.maxEventsPerMerchant,
       });
       const results = [];
       for (const payload of payloads) {
@@ -502,10 +528,18 @@ export async function runSelfTest() {
   assert.equal(sim.getBalance('VAPE-POD-MINT-4PK', 'retail-downtown-wi'), 25);
   assert.equal(sim.getBalance('VAPE-MOD-PRO-200', 'retail-downtown-wi'), 16);
 
-  // 4. Clover single sale & multi-event batch
-  const clvSale = await connector.ingestProviderWebhook('clover', loadFixture('clover.sale.json'));
-  assert.equal(clvSale.response.status, 201);
-  assert.match(clvSale.payload.occurredAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  // 4. Clover app webhook notification (bounded pointer hydration) & multi-event batch
+  const cloverHydratedSale = loadFixture('clover.sale.json');
+  const clvNotifResults = await connector.ingestCloverNotification(loadFixture('clover.notification.json'), {
+    resolveOrder: async ({ merchantId, orderId }) => {
+      assert.equal(merchantId, 'CLV-MERCH-MN');
+      assert.equal(orderId, 'ORD-CLV-7710');
+      return cloverHydratedSale;
+    },
+  });
+  assert.equal(clvNotifResults.length, 1);
+  assert.equal(clvNotifResults[0].response.status, 201);
+  assert.match(clvNotifResults[0].payload.occurredAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
   const clvBatch = await connector.ingestProviderBatch('clover', loadFixture('clover.batch.json'));
   assert.equal(clvBatch.length, 2);
   assert.ok(clvBatch.every((entry) => entry.response.status === 201));
