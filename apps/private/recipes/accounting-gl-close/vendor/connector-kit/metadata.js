@@ -45,14 +45,24 @@ function parseStoreUrl(origin, allowTenantPath) {
 }
 
 /** Resolve the OAuth and API base while keeping discovery on the bare host. */
-export function resolveStoreBase(origin, tenant) {
-  const { bareOrigin, pathTenant } = parseStoreUrl(origin, true);
+export function resolveStoreBase(origin, tenant, { stage, previewOrigin } = {}) {
+  if (stage !== undefined && stage !== 'preview' && stage !== 'publication') {
+    throw new TypeError('stage must be preview or publication');
+  }
+  if (previewOrigin !== undefined && stage !== 'preview') {
+    throw new TypeError('previewOrigin requires stage preview');
+  }
+  const parsed = parseStoreUrl(origin, true);
+  const { pathTenant } = parsed;
+  const bareOrigin = previewOrigin === undefined ? parsed.bareOrigin : normalizeOrigin(previewOrigin);
   if (pathTenant !== undefined && tenant !== undefined) throw new TypeError('pass tenant in origin or as an option, not both');
   const store = tenant === undefined ? pathTenant : tenant;
   if (store !== undefined && (typeof store !== 'string' || !TENANT.test(store) || /\s/.test(store))) {
     throw new TypeError('tenant must be a valid store slug');
   }
-  return { bareOrigin, base: store === undefined ? bareOrigin : `${bareOrigin}/${store}` };
+  const url = new URL(bareOrigin);
+  if (store !== undefined) url.pathname = `/${store}`;
+  return { bareOrigin, base: store === undefined ? bareOrigin : url.href, stage };
 }
 
 function maxAgeSeconds(cacheControl) {

@@ -18,6 +18,8 @@ if (args.some((arg, i) => arg !== '--check' && arg !== '--source' && i !== sourc
   throw new Error('usage: node scripts/sync-private-contract.mjs [--check] [--source DIR]');
 }
 const source = sourceIndex === -1 ? null : resolve(args[sourceIndex + 1]);
+const overlayMeta = existsSync(metadataPath) ? JSON.parse(readFileSync(metadataPath, 'utf8')).localOverlays : undefined;
+const upstreamHashes = overlayMeta?.upstreamFiles ?? {};
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const names = (dir) => [
   'openapi.yaml', 'asyncapi.yaml', 'scopes.json', 'tot-app.schema.json',
@@ -45,7 +47,7 @@ if (!check) {
     writeFileSync(dest, readFileSync(join(source, name)));
   }
   const files = Object.fromEntries(expected.map((name) => [name, hash(readFileSync(join(target, name)))]));
-  writeFileSync(metadataPath, `${JSON.stringify({ contractRelease: '1.8.1', sourceSha: pinnedSha, files }, null, 2)}\n`);
+  writeFileSync(metadataPath, `${JSON.stringify({ contractRelease: '1.8.1', sourceSha: pinnedSha, files, ...(overlayMeta ? { localOverlays: overlayMeta } : {}) }, null, 2)}\n`);
   console.log(`synced ${expected.length} files from pinned source ${pinnedSha}`);
 } else {
   if (!existsSync(metadataPath)) throw new Error('sync metadata missing');
@@ -56,7 +58,7 @@ if (!check) {
   for (const name of expected) {
     const actual = hash(readFileSync(join(target, name)));
     if (actual !== metadata.files[name]) throw new Error(`checked-in hash mismatch: ${name}`);
-    if (source && actual !== hash(readFileSync(join(source, name)))) throw new Error(`source parity mismatch: ${name}`);
+    if (source && (upstreamHashes[name] ?? actual) !== hash(readFileSync(join(source, name)))) throw new Error(`source parity mismatch: ${name}`);
   }
   console.log(`contract parity passed: ${expected.length} files at ${metadata.sourceSha}`);
 }

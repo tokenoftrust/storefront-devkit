@@ -24,9 +24,10 @@ import { deriveIdempotencyKey } from '../../vendor/connector-kit/index.js';
 import { log as defaultLog, logError } from '../../core/log.mjs';
 
 /** Provider carrier code -> Storefront CarrierCode. Extend for your provider's codes. */
-export const PROVIDER_TO_STOREFRONT = { ups: 'UPS', fedex: 'FEDEX', stamps_com: 'USPS', usps: 'USPS', dhl_express: 'DHL', ontrac: 'ONTRAC' };
+export const PROVIDER_TO_STOREFRONT = { __proto__: null, ups: 'UPS', fedex: 'FEDEX', stamps_com: 'USPS', usps: 'USPS', dhl_express: 'DHL', ontrac: 'ONTRAC' };
 /** Tracking page per Storefront carrier; used only when its host is on the catalog's trackingHosts. */
 const TRACKING_URL = {
+  __proto__: null,
   UPS: (n) => `https://www.ups.com/track?tracknum=${n}`,
   FEDEX: (n) => `https://www.fedex.com/fedextrack/?trknbr=${n}`,
   USPS: (n) => `https://tools.usps.com/go/TrackConfirmAction?tLabels=${n}`,
@@ -233,6 +234,7 @@ export function createLabelStation({ tot, provider, store, configuredCarriers = 
   }
 
   const handlers = {
+    __proto__: null,
     // Ack fast; the work runs after the 202 (the poll catches anything that fails).
     'fulfillment.assignment.created': async () => void reconcile('webhook'),
     'fulfillment.assignment.updated': async (e) => onAssignmentUpdated(e.data),
@@ -246,9 +248,10 @@ export function createLabelStation({ tot, provider, store, configuredCarriers = 
 /** HTTP client for the label provider (the in-process mock unless PROVIDER_API_URL is set). */
 export function providerClient(base, authHeader) {
   return async function provider(method, path, body) {
-    const res = await fetch(`${base}${path}`, { method, headers: { 'content-type': 'application/json', ...(authHeader ? { authorization: authHeader } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    const res = await fetch(`${base}${path}`, { method, redirect: 'manual', headers: { 'content-type': 'application/json', ...(authHeader ? { authorization: authHeader } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    if (res.status >= 300 && res.status < 400) throw Object.assign(new Error('provider redirect refused'), { code: 'provider_redirect', status: res.status });
     const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw Object.assign(new Error(`provider ${method} ${path} -> ${res.status} ${json.Message ?? ''}`), { code: 'provider_error', status: res.status });
+    if (!res.ok) throw Object.assign(new Error(`provider request refused (${res.status})`), { code: 'provider_error', status: res.status });
     return json;
   };
 }
@@ -276,7 +279,7 @@ async function main() {
     store,
     configuredCarriers: (cfg.env.STATION_CARRIERS || '').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean),
     voidFirst: cfg.env.MOCK_VOID_FIRST === '1',
-    schedulePickup: real ? () => {} : (s) => setTimeout(() => fetch(`${base}/_mock/pickup/${s.shipmentId}`, { method: 'POST' }).catch((e) => logError('mock.pickup', e)), pickupSeconds * 1000),
+    schedulePickup: real ? () => {} : (s) => setTimeout(() => provider('POST', `/_mock/pickup/${encodeURIComponent(s.shipmentId)}`).catch((e) => logError('mock.pickup', e)), pickupSeconds * 1000),
   });
   if (!real) await startMockLabelProvider({ port: cfg.mockPort, onShipNotify: (s) => station.onShipNotify(s).catch((e) => logError('ship_notify', e)) });
   defaultLog('label-station.ready', { provider: real ? 'real API' : `mock on ${base}`, tenant: cfg.tenant, installId: cfg.installId, state: cfg.statePath });

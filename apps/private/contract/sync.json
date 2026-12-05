@@ -2,10 +2,10 @@
   "contractRelease": "1.8.1",
   "sourceSha": "41374c7a6cc6d23add165bd18a94a70a4b106510",
   "files": {
-    "openapi.yaml": "37cb0135d10c421e91de89c61c8dcff09e0e2863d15afc47aa0e423c793a75ec",
+    "openapi.yaml": "817b0db6749de22f748b411bc7e05c552264de32e7a25a84a8843e68e80c8bfd",
     "asyncapi.yaml": "2bb90c0d13d02834ac8e4bd08e31d4eaebade3cbf8ed04b115b20d2d8ffe8517",
     "scopes.json": "e2c5c63432fe0ec42217ac29ce4a08398408a59e2dd9cdbd043d42a81b1237d3",
-    "tot-app.schema.json": "532f27bfdbf62ba9ab4bc69708eb6c106f56fbbf38144c1b6f9fcba937410382",
+    "tot-app.schema.json": "28861c79ca03bad7e73d647ca648d5ba2946b88f7f2b0f0ac48c861ef2c933c8",
     "export-schemas/attributions.schema.json": "aace7e38916932a0aecddbb47af8ac76ae8262883ed0a4885b92d5b15e45586a",
     "export-schemas/catalog_products.schema.json": "e1f5ecb8e90714f82cf2557af8dbf47d0dd83d8640e26e4b945b11e73986f2fd",
     "export-schemas/compliance_audit_events.schema.json": "b3f903b8c585de514be5c1c50a37fa661ae06b555932a7cbe2e05e9f8a40a1ba",
@@ -16,5 +16,12 @@
     "export-schemas/refunds.schema.json": "89451b57ac210883d3eed78734cb1f2c4ac7ced349153bbfbe3183a92582a855",
     "export-schemas/settlements.schema.json": "f3b89fdf3639da8a3ef12b0d422dad18799d9f095cbd4fa7706efeb819bd1d4c",
     "export-schemas/stocktakes.schema.json": "fd8a136a39088a5474e69ce83b9f50d3ced1ca56f6ef727308978d86000ceb78"
+  },
+  "localOverlays": {
+    "note": "Checked-in bytes extend the pinned upstream file with the ?fields= projection grammar and app-namespaced additional_data schema merged from main (PR #45/#46). Value is the pinned upstream SHA-256.",
+    "upstreamFiles": {
+      "openapi.yaml": "37cb0135d10c421e91de89c61c8dcff09e0e2863d15afc47aa0e423c793a75ec",
+      "tot-app.schema.json": "532f27bfdbf62ba9ab4bc69708eb6c106f56fbbf38144c1b6f9fcba937410382"
+    }
   }
 }

@@ -14,6 +14,17 @@ All notable changes to the Storefront Devkit. Format loosely follows Keep a Chan
   new Private App recipes (`marketing-esp-sync`, `accounting-gl-close`,
   `affiliate-s2s-postback`, and `bi-warehouse-export`).
 
+### Private app field selection and additional data (concept)
+- Define bounded positive `fields` selectors, endpoint allowlists and non-projectable Contact Vault data.
+- Declare flat app-namespaced `additional_data` schemas, ownership and validation limits with deterministic refusal codes.
+- Generate projection-safe TypeScript responses while preserving existing no-fields calls and vendored-only distribution.
+
+### Connector kit 1.3.0
+- Generate typed `commerce`, `catalog`, `apps`, `exports` and `attribution` namespaces from the public OpenAPI contract, with compiler and generation-drift checks.
+- Bind preview routing to the selected store surface, preserve validated diagnostic references, and add a bounded SSE response parser.
+- Harden connector-starter provider redirects, logging depth limits and prototype-safe allowlists.
+- Keep distribution as vendored source with zero runtime dependencies.
+
 ### Changed
 - Contract: `x-tot-status` is replaced by `x-tot-maturity` in `openapi.yaml`, `asyncapi.yaml` and `scopes.json`: `alpha` for implemented, `concept` for planned shapes and seams.
 - Contract: `orders:read-holds` scope and `GET /orders/holds` (held orders with a closed-vocabulary reason, opaque page-scoped

@@ -8,7 +8,7 @@
 // The token is cached and refreshed early, before it expires, and concurrent
 // callers share one refresh. Credentials, assertions and tokens never enter an
 // error, and a refusal carries only the OAuth `error` code.
-import { AuthError, TransportError, safeRequestId } from './errors.js';
+import { AuthError, TransportError, safeRequestId, extractDiagnosticRef } from './errors.js';
 import { base64Encode, base64UrlEncode, utf8 } from './encoding.js';
 import { TOKEN_PATH, resolveStoreBase } from './metadata.js';
 import { RETRYABLE_STATUS, backoffDelay, defaultSleep, parseRetryAfter, retryPolicy } from './retry.js';
@@ -77,6 +77,8 @@ export class ConnectorAuthClient {
   constructor({
     origin,
     tenant,
+    stage,
+    previewOrigin,
     clientId,
     clientSecret,
     privateKey,
@@ -104,9 +106,12 @@ export class ConnectorAuthClient {
     if (!Number.isInteger(assertionLifetimeSeconds) || assertionLifetimeSeconds < 1 || assertionLifetimeSeconds > MAX_ASSERTION_LIFETIME_SECONDS) {
       throw new TypeError(`assertionLifetimeSeconds must be an integer in 1..${MAX_ASSERTION_LIFETIME_SECONDS}`);
     }
-    const { bareOrigin, base } = resolveStoreBase(origin, tenant);
-    this.origin = bareOrigin;
-    this.tokenEndpoint = `${base}${TOKEN_PATH}`;
+    const { bareOrigin, base } = resolveStoreBase(origin, tenant, { stage, previewOrigin });
+    Object.defineProperties(this, {
+      origin: { value: bareOrigin, enumerable: true },
+      tokenEndpoint: { value: `${base}${TOKEN_PATH}`, enumerable: true },
+      stage: { value: stage, enumerable: true },
+    });
     this.clientId = clientId;
     this.method = resolved;
     this.refreshSkewMs = refreshSkewSeconds * 1000;
@@ -205,13 +210,14 @@ export class ConnectorAuthClient {
         code,
         status: res.status,
         requestId,
+        diagnosticRef: extractDiagnosticRef(res.headers, body),
         retryable: RETRYABLE_STATUS.has(res.status),
         retryAfterMs: parseRetryAfter(res.headers.get('retry-after'), this.now()),
       });
     }
     const expiresIn = Number(body?.expires_in);
     if (typeof body?.access_token !== 'string' || body.access_token === '' || !Number.isFinite(expiresIn) || expiresIn <= 0) {
-      throw new AuthError({ code: 'invalid_token_response', status: res.status, requestId });
+      throw new AuthError({ code: 'invalid_token_response', status: res.status, requestId, diagnosticRef: extractDiagnosticRef(res.headers, body) });
     }
     return {
       accessToken: body.access_token,

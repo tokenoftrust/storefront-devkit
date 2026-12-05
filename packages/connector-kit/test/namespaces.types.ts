@@ -1,0 +1,66 @@
+import { ApiClient } from '../src/index.js';
+import { createNamespaces, type ContractSchemas } from '../src/generated.js';
+
+declare const api: ApiClient;
+const ns = createNamespaces(api);
+const product = await ns.catalog.getCatalogProduct({ path: { handle: 'sample' } });
+const handle: string = product.body.handle;
+void handle;
+await ns.catalog.listCatalogProducts({ query: { limit: 20, updatedSince: '2026-01-01T00:00:00Z' } });
+await ns.apps.getAppInstall();
+await ns.exports.createExport({ body: { dataset: 'catalog_products', format: 'csv' }, idempotencyKey: 'sample-export-key' });
+await ns.exports.getExport({ path: { exportId: 'export-sample' } });
+await ns.attribution.suspendAttributionCode({ path: { code: 'sample-code' }, body: { reason: 'fraud_suspected' } });
+await ns.commerce.getOrder({ path: { id: 'order-sample' } });
+await ns.commerce.getReport({ path: { reportId: 'sales-velocity' }, query: { format: 'csv' } });
+await ns.commerce.recordFulfillmentShipmentEvidence({ path: { orderId: 'order-sample' }, body: { kind: 'handoff', assignmentId: 'assignment-sample', purchaseId: 'purchase-sample', carrier: 'UPS' } });
+await ns.commerce.recordInventoryMovement({ body: { sku: 'sample', quantityDelta: 2 } });
+await ns.commerce.recordInventoryMovement({ body: { items: [{ sku: 'sample', quantityDelta: 2, reason: 'adjustment' }] } });
+// @ts-expect-error Closed oneOf branches cannot combine single and batch movement properties.
+await ns.commerce.recordInventoryMovement({ body: { sku: 'sample', quantityDelta: 2, items: [{ sku: 'sample', quantityDelta: 2, reason: 'adjustment' }] } });
+
+// @ts-expect-error A detail operation requires its path arguments.
+await ns.catalog.getCatalogProduct();
+// @ts-expect-error Path arguments have contract names.
+await ns.catalog.getCatalogProduct({ path: { id: 'sample' } });
+// @ts-expect-error Required body cannot be omitted.
+await ns.exports.createExport({});
+// @ts-expect-error Dataset is a closed contract enum.
+await ns.exports.createExport({ body: { dataset: 'arbitrary', format: 'csv' } });
+// @ts-expect-error Query arguments are typed.
+await ns.catalog.listCatalogProducts({ query: { limit: '20' } });
+// @ts-expect-error Unknown query fields are rejected.
+await ns.catalog.listCatalogProducts({ query: { arbitrary: true } });
+// @ts-expect-error HTTP routes cannot be overridden.
+await ns.apps.getAppInstall({ path: '/admin/install' });
+// @ts-expect-error Read operations cannot accept write options.
+await ns.apps.getAppInstall({ idempotencyKey: 'sample-key' });
+// @ts-expect-error No caller-selectable return type bypasses the contract.
+await ns.catalog.getCatalogProduct<string>({ path: { handle: 'sample' } });
+// @ts-expect-error Product response is not a primitive string.
+const wrongResponse: string = product.body;
+// @ts-expect-error Admin operations use a different authentication surface.
+await ns.apps.adminInstallApp();
+// @ts-expect-error OAuth is not a bearer app API operation.
+await ns.apps.issueAppToken();
+// @ts-expect-error Report path enum is checked.
+await ns.commerce.getReport({ path: { reportId: 'unknown-report' } });
+// @ts-expect-error Purchased labels require their conditional evidence fields.
+const incompleteLabel: ContractSchemas['LabelOutcomeEvidence'] = { kind: 'label-outcome', assignmentId: 'assignment-sample', purchaseId: 'purchase-sample', outcome: 'purchased' };
+void wrongResponse; void incompleteLabel;
+
+// Projection never promises unselected fields; no-fields calls above stay required.
+const selected = await ns.catalog.getCatalogProduct({ path: { handle: 'sample' }, query: { fields: 'title' } });
+const selectedHandle: string | undefined = selected.body.handle;
+// @ts-expect-error Selection does not guarantee a handle.
+const guaranteedHandle: string = selected.body.handle;
+await ns.commerce.listOrders({ query: { fields: 'id,lineItems.sku' } });
+await ns.commerce.listFulfillmentAssignments({ query: { fields: 'assignmentId,additional_data' } });
+// @ts-expect-error fields is one query string, never an array.
+await ns.catalog.listCatalogProducts({ query: { fields: ['title'] } });
+// @ts-expect-error Dedicated PII reads do not accept projection.
+await ns.commerce.readFulfillmentRecipient({ path: { orderId: 'order-sample' }, query: { fields: 'name' } });
+const additional: import('../src/index.js').AdditionalData = { 'com.example.connector': { warehouse: 'north', priority: true, count: 3 } };
+// @ts-expect-error Flat scalar data cannot contain nested objects.
+const nestedAdditional: import('../src/index.js').AdditionalData = { 'com.example.connector': { nested: { enabled: true } } };
+void selectedHandle; void guaranteedHandle; void additional; void nestedAdditional;
