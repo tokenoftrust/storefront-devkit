@@ -473,17 +473,26 @@ test('Clover open -> paid -> duplicate -> partial refunds -> duplicate lifecycle
         id: 'ORD-LIFE-2',
         state: 'locked',
         paymentState: 'REFUNDED',
-        refunded: true,
-        refundId: 'REF-FULL-2',
         createdTime: 1796407400000,
         modifiedTime: 1796407450000,
-        lineItems: { elements: [{ item: { sku: 'VAPE-POD-MINT-4PK' }, quantity: 2 }] },
+        lineItems: { elements: [{ item: { sku: 'VAPE-POD-MINT-4PK' }, quantity: 2, refunded: true }] },
+        refunds: {
+          elements: [
+            {
+              id: 'REF-FULL-2',
+              createdTime: 1796407450000,
+              lineItems: { elements: [{ item: { sku: 'VAPE-POD-MINT-4PK' }, quantity: 2 }] },
+            },
+          ],
+        },
       }),
     },
   );
-  assert.equal(fullRefundAfter[0].payload.externalTxId, 'clv:CLV-MERCH-MN:refund:ORD-LIFE-2:REF-FULL-2');
-  assert.equal(fullRefundAfter[0].response.status, 201);
-  assert.notEqual(fullRefundAfter[0].response.idempotencyKey, fullRefundSimple[0].response.idempotencyKey);
+  assert.equal(fullRefundAfter.length, 2);
+  assert.equal(fullRefundAfter[0].response.status, 200); // sale replayed
+  assert.equal(fullRefundAfter[1].payload.externalTxId, 'clv:CLV-MERCH-MN:refund:ORD-LIFE-2:REF-FULL-2');
+  assert.equal(fullRefundAfter[1].response.status, 201);
+  assert.notEqual(fullRefundAfter[1].response.idempotencyKey, fullRefundSimple[0].response.idempotencyKey);
   assert.equal(sim.getBalance('VAPE-POD-MINT-4PK', 'retail-flagship-mn'), 20);
 });
 
@@ -568,6 +577,50 @@ test('Clover flag-only cumulative refund snapshots fail closed with clover_refun
       }),
     (err) => err.code === 'clover_refund_hydration_required',
   );
+
+  // 3b. Amount-only partial refund record ({ id: 'REFUNDFIXTURE', amount: 100 }, no refund lineItems)
+  //     and top-level refundId without refund-scoped lines both fail closed with ZERO invented returns
+  await assert.rejects(
+    () =>
+      connector.ingestCloverNotification(notif(1796407210000), {
+        resolveOrder: async () => ({
+          id: 'ORD-CUMUL-1',
+          state: 'locked',
+          paymentState: 'PARTIALLY_REFUNDED',
+          createdTime: 1796407000000,
+          lineItems: {
+            elements: [
+              { item: { sku: 'SKU-A' }, quantity: 1 },
+              { item: { sku: 'SKU-B' }, quantity: 1 },
+            ],
+          },
+          refunds: { elements: [{ id: 'REFUNDFIXTURE', amount: 100 }] },
+        }),
+      }),
+    (err) => err.code === 'clover_refund_hydration_required',
+  );
+  await assert.rejects(
+    () =>
+      connector.ingestCloverNotification(notif(1796407220000), {
+        resolveOrder: async () => ({
+          id: 'ORD-CUMUL-1',
+          state: 'locked',
+          paymentState: 'REFUNDED',
+          refunded: true,
+          refundId: 'REFUNDFIXTURE',
+          createdTime: 1796407000000,
+          lineItems: {
+            elements: [
+              { item: { sku: 'SKU-A' }, quantity: 1 },
+              { item: { sku: 'SKU-B' }, quantity: 1 },
+            ],
+          },
+        }),
+      }),
+    (err) => err.code === 'clover_refund_hydration_required',
+  );
+  assert.equal(sim.getBalance('SKU-A', 'retail-flagship-mn'), 9);
+  assert.equal(sim.getBalance('SKU-B', 'retail-flagship-mn'), 9);
 
   // 4. Properly hydrated discrete refund records REF-A then REF-B post cleanly without conflict or double-restock
   const hydratedRefA = await connector.ingestCloverNotification(notif(1796407100000), {

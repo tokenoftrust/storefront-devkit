@@ -50,7 +50,9 @@ function extractCloverRefundRecords(raw) {
     ? raw.refunds.elements
     : Array.isArray(raw?.refunds)
       ? raw.refunds
-      : [];
+      : isPlainObject(raw?.refund)
+        ? [raw.refund]
+        : [];
   return list.filter((entry) => isPlainObject(entry));
 }
 
@@ -351,13 +353,11 @@ function extractCloverMovements(raw, options = {}) {
     return movements;
   }
 
-  // 3. Explicit standalone refund event (trusted `order.refunded`) or explicit single `refundId`
-  const explicitRefundId =
-    raw.refundId ??
-    raw.refund?.id ??
-    (refundRecords.length === 1 && refundRecords[0].id != null ? refundRecords[0].id : undefined);
-  const isTrustedStandaloneRefund = TRUSTED_REFUND_EVENTS.has(eventType);
-  if (isTrustedStandaloneRefund || (explicitRefundId !== undefined && (raw.refunded === true || paymentState === 'REFUNDED' || paymentState === 'PARTIALLY_REFUNDED'))) {
+  // 3. Explicitly normalized standalone return event (`eventType: "order.refunded"`) carrying return-only lines.
+  //    Raw Clover order snapshots (`PARTIALLY_REFUNDED` / `REFUNDED` / `CREDITED` or top-level `refundId`
+  //    with amount-only refund records) NEVER reuse `order.lineItems` as returned merchandise.
+  if (TRUSTED_REFUND_EVENTS.has(eventType)) {
+    const explicitRefundId = raw.refundId ?? raw.refund?.id;
     const returnItems = rawOrderLines.map(classifyCloverReturnLine).filter(Boolean);
     return [
       {
@@ -378,21 +378,26 @@ function extractCloverMovements(raw, options = {}) {
     ];
   }
 
-  // 4. Refuse flag-only refund snapshots lacking discrete refund movement identity (`refunds[].{ id, lineItems }`
-  //    or `refundId`). Mapping cumulative `line.refunded: true` flags onto one order-scoped key would conflict
-  //    when a second item is later refunded (losing the second item) or double-restock if keyed by timestamp.
+  // 4. Refuse flag-only or amount-only refund snapshots lacking discrete refund-scoped line items
+  //    (`refunds[].{ id, lineItems }` or `refund.{ id, lineItems }`). Amount-only partial refunds and
+  //    top-level `refundId` values do not describe merchandise movement and must never invent returns
+  //    from `order.lineItems`.
   const hasFlaggedReturnLine = rawOrderLines.some(
     (line) => isPlainObject(line) && (line.refunded === true || line.kind === 'return'),
   );
   if (
     hasFlaggedReturnLine ||
     raw.refunded === true ||
+    raw.refundId != null ||
+    raw.refund != null ||
+    refundRecords.length > 0 ||
     paymentState === 'PARTIALLY_REFUNDED' ||
-    paymentState === 'REFUNDED'
+    paymentState === 'REFUNDED' ||
+    paymentState === 'CREDITED'
   ) {
     throw new PosMapperError(
       'clover_refund_hydration_required',
-      'Clover refunded order snapshots require discrete refund records (expand=refunds,lineItems with refund.id and lineItems) or an explicit refundId so partial and cumulative refunds remain idempotent without losing later items or double-restocking',
+      'Clover refunded order snapshots require discrete refund records with refund-scoped lineItems (expand=refunds,lineItems) or a normalized standalone order.refunded event; amount-only and flag-only snapshots never invent returns from order.lineItems',
     );
   }
 
