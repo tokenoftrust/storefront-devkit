@@ -32,6 +32,7 @@ test('every recipe and example vendors the kit', () => {
     'apps/private/recipes/fulfillment-label-station',
     'apps/private/recipes/inventory-sync-wms',
     'apps/private/recipes/marketing-esp-sync',
+    'apps/private/recipes/odoo-erp-bridge',
     'apps/private/recipes/pos-inventory-sync',
   ]);
 });

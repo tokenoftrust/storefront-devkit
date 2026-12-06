@@ -40,7 +40,8 @@
   [fulfillment label station](./apps/private/recipes/fulfillment-label-station/),
   [multi-supplier dropship](./apps/private/recipes/dropship-multi-supplier/),
   [accounting ERP](./apps/private/recipes/accounting-erp-sync/),
-  [POS inventory sync](./apps/private/recipes/pos-inventory-sync/), and
+  [POS inventory sync](./apps/private/recipes/pos-inventory-sync/),
+  [Odoo ERP bridge](./apps/private/recipes/odoo-erp-bridge/), and
   [fulfillment connector](./apps/private/samples/fulfillment-connector/).
   New reference recipes:
   - [marketing-esp-sync](./apps/private/recipes/marketing-esp-sync/)

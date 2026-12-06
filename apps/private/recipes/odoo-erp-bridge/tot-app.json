@@ -1,0 +1,38 @@
+{
+  "contractVersion": "1",
+  "id": "com.example.odoo-erp-bridge",
+  "name": "Odoo ERP Coexistence Bridge (Odoo 19 and 18)",
+  "version": "1.0.0",
+  "owner": {
+    "name": "Example ERP Integrations",
+    "email": "erp-ops@integrations.example.com",
+    "url": "https://integrations.example.com"
+  },
+  "description": "Zero-PII Private App bridge that mirrors Storefront orders into Odoo as pseudonymous sale orders, records shipment status from order webhooks (Odoo never fulfills and never receives a ship-to address), routes quarantined returns to a non-fulfillable Odoo bin, and syncs sellable Odoo stock back to Storefront.",
+  "installMode": "external",
+  "scopes": [
+    "orders:read-minimal",
+    "orders:webhook",
+    "inventory:read",
+    "inventory:write"
+  ],
+  "webhooks": {
+    "endpoint": "https://erp.integrations.example.com/webhooks/tot-orders",
+    "topics": [
+      "order.created",
+      "order.partially_fulfilled",
+      "order.fulfilled",
+      "order.cancelled",
+      "order.refunded"
+    ]
+  },
+  "clientAuth": {
+    "method": "private_key_jwt",
+    "jwksUri": "https://erp.integrations.example.com/.well-known/jwks.json"
+  },
+  "telemetryMode": "sampled",
+  "retention": {
+    "eventLogDays": 30,
+    "piiRedaction": "strict"
+  }
+}
