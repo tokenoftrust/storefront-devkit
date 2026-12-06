@@ -144,6 +144,38 @@ test('INBOUND: only pairs THIS install published are zeroed; a Storefront-only o
   assert.equal(JSON.parse(h.storefront.levelWrites().at(-1).rawBody).items.some((it) => it.sku === 'STOREFRONT-ONLY-SKU'), false);
 });
 
+test('INBOUND: a ledger write failure never leaves a committed publication without ownership (write-ahead)', async () => {
+  const inner = new MemoryPublishedStockStore();
+  let failNext = true;
+  const flaky = {
+    durable: false,
+    list: (loc) => inner.list(loc),
+    add: async (loc, skus) => {
+      if (failNext) {
+        failNext = false;
+        throw new Error('ledger unavailable');
+      }
+      return inner.add(loc, skus);
+    },
+  };
+  const h = makeHarness({ config: { publishedStock: flaky } });
+  h.odoo.seedQuant(h.pod, 11, 5);
+  await assert.rejects(h.app.syncStock());
+  assert.equal(h.storefront.levelWrites().length, 0, 'nothing is published when ownership could not be recorded');
+  // The same five units move wholly to quarantine before the retry; the ledger is healthy again.
+  h.odoo.store['stock.quant'].length = 0;
+  h.odoo.seedQuant(h.pod, 12, 5);
+  await h.app.syncStock();
+  h.odoo.store['stock.quant'].length = 0;
+  h.odoo.seedQuant(h.pod, 11, 5);
+  await h.app.syncStock(); // published again, now owned
+  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 5);
+  h.odoo.store['stock.quant'].length = 0;
+  h.odoo.seedQuant(h.pod, 12, 5);
+  assert.equal((await h.app.syncStock()).zeroed, 1);
+  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 0);
+});
+
 test('INBOUND: a fresh (lost) ownership ledger fails safe: nothing is zeroed until pairs are republished', async () => {
   const h = makeHarness();
   h.odoo.seedQuant(h.kit, 11, 2);

@@ -331,19 +331,21 @@ export function createOdooBridge(rawConfig) {
       let sent = 0;
       for (let i = 0; i < items.length; i += LEVELS_BATCH) {
         let batch = items.slice(i, i + LEVELS_BATCH).map((it) => ({ ...it, observedAt }));
+        // Write-ahead ownership: the ledger is written BEFORE the PUT, so a PUT that commits can never be
+        // left without its ownership record (a ledger failure aborts the sync before anything is sent).
+        // Only pairs read from Odoo are recorded, never a reconcile-to-zero row. A PUT that then fails
+        // leaves a pair owned that Odoo does stock at a mapped location, which is a safe over-claim.
+        const byLocation = new Map();
+        for (const it of batch) {
+          if (!fromOdoo.has(JSON.stringify([it.sku, it.locationId]))) continue;
+          byLocation.set(it.locationId, [...(byLocation.get(it.locationId) ?? []), it.sku]);
+        }
+        for (const [locationId, skus] of byLocation) await config.publishedStock.add(locationId, skus);
         for (let attempt = 0; batch.length > 0 && attempt < 25; attempt += 1) {
           const key = await deriveIdempotencyKey('odoo-levels', config.tenant, config.appInstallId, batch);
           const res = await storefront('PUT', '/inventory/levels', { body: { items: batch }, idempotencyKey: key });
           if (res.ok) {
             sent += batch.length;
-            // Record ownership only for pairs read from Odoo (never for a reconcile-to-zero row), and only
-            // after Storefront accepted them.
-            const byLocation = new Map();
-            for (const it of batch) {
-              if (!fromOdoo.has(JSON.stringify([it.sku, it.locationId]))) continue;
-              byLocation.set(it.locationId, [...(byLocation.get(it.locationId) ?? []), it.sku]);
-            }
-            for (const [locationId, skus] of byLocation) await config.publishedStock.add(locationId, skus);
             break;
           }
           // One catalog-unknown SKU refuses the whole atomic batch and names its index: drop it, retry.
