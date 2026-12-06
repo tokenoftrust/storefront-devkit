@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { assertClosedPicking, buildQuarantinePickingVals, externalRef } from '../src/dto.mjs';
-import { MemoryPublishedStockStore } from '../index.mjs';
 import { fixture, makeHarness } from './support/harness.mjs';
 import { SF_BASE } from './support/simulated-storefront.mjs';
 
@@ -96,68 +95,26 @@ for (const protocol of ['json2', 'jsonrpc']) {
   });
 }
 
-test('INBOUND: stock moved wholly into quarantine is reconciled to zero, and the quarantine quantity is never imported', async () => {
-  const h = makeHarness();
-  const quant = (productId, locationId, quantity) => h.odoo.store['stock.quant'].push({ id: 5000 + h.odoo.store['stock.quant'].length, product_id: productId, location_id: locationId, quantity });
-  quant(h.pod, 11, 5);
-  await h.app.syncStock();
-  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 5);
-  // Odoo deletes the emptied quant; the same five units now exist only in the quarantine bin.
+const EXCLUSIVE_ALL = [{ locationId: 'wh-main', skus: '*' }];
+const moveToQuarantine = (h, productId, qty) => {
   h.odoo.store['stock.quant'].length = 0;
-  quant(h.pod, 12, 5);
-  const result = await h.app.syncStock();
-  assert.equal(result.zeroed, 1);
-  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 0, 'no stale sellable stock');
-  assert.equal([...h.storefront.ledger.entries()].some(([k, v]) => v === 5 && k !== 'PODS-MENTHOL-4PK:wh-main'), false);
-  assert.equal([...h.storefront.ledger.keys()].some((k) => k.includes('odoo-quarantine')), false, 'quarantine units are not imported anywhere');
-  const last = JSON.parse(h.storefront.levelWrites().at(-1).rawBody);
-  assert.deepEqual(last.items.map(({ sku, locationId, onHand }) => ({ sku, locationId, onHand })), [{ sku: 'PODS-MENTHOL-4PK', locationId: 'wh-main', onHand: 0 }]);
-});
+  h.odoo.seedQuant(productId, 12, qty);
+};
 
-test('INBOUND: a SKU that sold out entirely (no Odoo quant left) is zeroed, and an untouched zero is not re-sent', async () => {
-  const h = makeHarness();
-  h.odoo.seedQuant(h.pod, 11, 4);
-  h.odoo.seedQuant(h.kit, 11, 2);
-  await h.app.syncStock();
-  h.odoo.store['stock.quant'].splice(0, 1); // pods sold out, quant deleted by Odoo
-  assert.equal((await h.app.syncStock()).zeroed, 1);
-  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 0);
-  assert.equal(h.storefront.ledger.get('VAPE-KIT-STARTER:wh-main'), 2);
-  assert.equal((await h.app.syncStock()).zeroed, 0, 'already zero, nothing to reconcile');
-});
-
-test('INBOUND: only pairs THIS install published are zeroed; a Storefront-only or other-source SKU is preserved', async () => {
-  const h = makeHarness();
-  // Stocked at the same mapped location by something else; this bridge never observed or published it.
-  h.storefront.seedSku('STOREFRONT-ONLY-SKU');
-  h.storefront.ledger.set('STOREFRONT-ONLY-SKU:wh-main', 7);
-  h.odoo.seedQuant(h.kit, 11, 2);
-  const first = await h.app.syncStock(); // first sync, unrelated Odoo quant, empty ownership ledger
-  assert.equal(first.zeroed, 0, 'nothing proved previously published, nothing to zero');
-  assert.equal(h.storefront.ledger.get('STOREFRONT-ONLY-SKU:wh-main'), 7);
-  // The bridge's own pair vanishes (moved wholly to quarantine): it IS zeroed, the foreign SKU still is not.
-  h.odoo.store['stock.quant'].length = 0;
-  h.odoo.seedQuant(h.kit, 12, 2);
-  const second = await h.app.syncStock();
-  assert.equal(second.zeroed, 1);
-  assert.equal(h.storefront.ledger.get('VAPE-KIT-STARTER:wh-main'), 0);
-  assert.equal(h.storefront.ledger.get('STOREFRONT-ONLY-SKU:wh-main'), 7, 'other sources are never zeroed');
-  assert.equal(JSON.parse(h.storefront.levelWrites().at(-1).rawBody).items.some((it) => it.sku === 'STOREFRONT-ONLY-SKU'), false);
-});
-
-// A harness whose Storefront can reject (or fail) the next levels PUT, over the real simulator.
-function harnessWithFlakyStorefront({ ledgerOverride } = {}) {
-  const mode = { putStatus: 0 };
+// A harness whose Storefront can reject, or commit-then-fail, the levels PUT, over the real simulator.
+function harnessWithFlakyStorefront(config = {}) {
+  const mode = { putStatus: 0, commit: false };
   let sim;
   const h = makeHarness({
     config: {
-      ...(ledgerOverride ? { publishedStock: ledgerOverride } : {}),
+      ...config,
       storefront: {
         baseUrl: SF_BASE,
         auth: { getAccessToken: async () => 'EXAMPLE_TOKEN' },
         sleep: async () => {},
         fetchImpl: async (u, i) => {
           if (mode.putStatus && (i?.method ?? 'GET') === 'PUT' && new URL(u).pathname.endsWith('/inventory/levels')) {
+            if (mode.commit) await sim.fetchImpl(u, i); // the write lands, the reply is lost
             // Persistent until the test clears it, so the client's own 5xx retries cannot slip a write through.
             return new Response(JSON.stringify({ code: 'x' }), { status: mode.putStatus, headers: { 'content-type': 'application/json' } });
           }
@@ -169,98 +126,102 @@ function harnessWithFlakyStorefront({ ledgerOverride } = {}) {
   sim = h.storefront;
   return { h, mode };
 }
-const moveToQuarantine = (h, productId, qty) => {
-  h.odoo.store['stock.quant'].length = 0;
-  h.odoo.seedQuant(productId, 12, qty);
-};
 
-test('INBOUND ownership: a COMMITTED publication followed by a local ledger failure is still zeroed once it vanishes', async () => {
-  const inner = new MemoryPublishedStockStore();
-  let failPromotion = true;
-  const flaky = {
-    durable: false,
-    list: (loc) => inner.list(loc),
-    remove: (loc, skus) => inner.remove(loc, skus),
-    put: async (loc, entries) => {
-      if (failPromotion && entries.some((e) => e.state === 'owned')) {
-        failPromotion = false;
-        throw new Error('ledger unavailable');
-      }
-      return inner.put(loc, entries);
-    },
-  };
-  const h = makeHarness({ config: { publishedStock: flaky } });
+test('INBOUND: stock moved wholly into quarantine is reconciled to zero (declared exclusive), and the quarantine quantity is never imported', async () => {
+  const h = makeHarness({ config: { exclusiveStock: EXCLUSIVE_ALL } });
   h.odoo.seedQuant(h.pod, 11, 5);
-  await assert.rejects(h.app.syncStock(), 'the promotion write failed after Storefront accepted the PUT');
-  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 5, 'the remote write did commit');
+  await h.app.syncStock();
+  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 5);
+  // Odoo deletes the emptied quant; the same five units now exist only in the quarantine bin.
   moveToQuarantine(h, h.pod, 5);
   const result = await h.app.syncStock();
-  assert.equal(result.zeroed, 1, 'the mirror proves our write (exact quantity, as of our observation)');
+  assert.equal(result.zeroed, 1);
+  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 0, 'no stale sellable stock');
+  assert.equal([...h.storefront.ledger.entries()].some(([k, v]) => v === 5 && k !== 'PODS-MENTHOL-4PK:wh-main'), false);
+  assert.equal([...h.storefront.ledger.keys()].some((k) => k.includes('odoo-quarantine')), false, 'quarantine units are not imported anywhere');
+  const last = JSON.parse(h.storefront.levelWrites().at(-1).rawBody);
+  assert.deepEqual(last.items.map(({ sku, locationId, onHand }) => ({ sku, locationId, onHand })), [{ sku: 'PODS-MENTHOL-4PK', locationId: 'wh-main', onHand: 0 }]);
+});
+
+test('INBOUND: a SKU that sold out entirely (no Odoo quant left) is zeroed when declared exclusive, and an untouched zero is not re-sent', async () => {
+  const h = makeHarness({ config: { exclusiveStock: EXCLUSIVE_ALL } });
+  h.odoo.seedQuant(h.pod, 11, 4);
+  h.odoo.seedQuant(h.kit, 11, 2);
+  await h.app.syncStock();
+  h.odoo.store['stock.quant'].splice(0, 1); // pods sold out, quant deleted by Odoo
+  assert.equal((await h.app.syncStock()).zeroed, 1);
+  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 0);
+  assert.equal(h.storefront.ledger.get('VAPE-KIT-STARTER:wh-main'), 2);
+  assert.equal((await h.app.syncStock()).zeroed, 0, 'already zero, nothing to reconcile');
+});
+
+test('INBOUND: with NO exclusivity declaration (the default) nothing is ever zeroed by inference', async () => {
+  const h = makeHarness();
+  h.odoo.seedQuant(h.pod, 11, 5);
+  await h.app.syncStock();
+  moveToQuarantine(h, h.pod, 5);
+  const result = await h.app.syncStock();
+  assert.equal(result.zeroed, 0);
+  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 5, 'a vanished pair keeps its last published quantity until declared');
+  assert.equal(h.storefront.requests.filter((r) => r.method === 'GET' && r.path === '/inventory').length, 0, 'no balance read is even attempted');
+});
+
+test('INBOUND: a Storefront-only SKU at a mapped location is preserved, even when its location has a declaration for other SKUs', async () => {
+  const h = makeHarness({ config: { exclusiveStock: [{ locationId: 'wh-main', skus: ['VAPE-KIT-STARTER'] }] } });
+  h.storefront.seedSku('STOREFRONT-ONLY-SKU');
+  h.storefront.ledger.set('STOREFRONT-ONLY-SKU:wh-main', 7); // another source's stock
+  h.odoo.seedQuant(h.kit, 11, 2);
+  assert.equal((await h.app.syncStock()).zeroed, 0);
+  moveToQuarantine(h, h.kit, 2);
+  const second = await h.app.syncStock();
+  assert.equal(second.zeroed, 1, 'only the declared pair');
+  assert.equal(h.storefront.ledger.get('VAPE-KIT-STARTER:wh-main'), 0);
+  assert.equal(h.storefront.ledger.get('STOREFRONT-ONLY-SKU:wh-main'), 7, 'an undeclared pair is never zeroed');
+  assert.equal(JSON.parse(h.storefront.levelWrites().at(-1).rawBody).items.some((it) => it.sku === 'STOREFRONT-ONLY-SKU'), false);
+});
+
+test('INBOUND: a SAME-QUANTITY foreign write on an undeclared pair is never mistaken for ours (the mirror cannot tell writers apart)', async () => {
+  const { h, mode } = harnessWithFlakyStorefront({ exclusiveStock: [{ locationId: 'wh-main', skus: ['VAPE-KIT-STARTER'] }] });
+  h.odoo.seedQuant(h.pod, 11, 5);
+  mode.putStatus = 503; // our first PUT never reaches Storefront
+  await assert.rejects(h.app.syncStock());
+  mode.putStatus = 0;
+  h.storefront.foreignWrite('PODS-MENTHOL-4PK', 'wh-main', 5, '2030-01-01T00:00:00.000Z'); // another writer, same quantity, newer
+  moveToQuarantine(h, h.pod, 5);
+  assert.equal((await h.app.syncStock()).zeroed, 0);
+  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 5);
+});
+
+test('INBOUND: a COMMITTED publication whose reply was lost is still zeroed once it vanishes (declared exclusive)', async () => {
+  const { h, mode } = harnessWithFlakyStorefront({ exclusiveStock: EXCLUSIVE_ALL });
+  h.odoo.seedQuant(h.pod, 11, 5);
+  mode.putStatus = 503;
+  mode.commit = true;
+  await assert.rejects(h.app.syncStock());
+  mode.putStatus = 0;
+  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 5, 'the remote write did commit');
+  moveToQuarantine(h, h.pod, 5);
+  assert.equal((await h.app.syncStock()).zeroed, 1);
   assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 0);
 });
 
-test('INBOUND ownership: a REJECTED publication never claims a foreign balance, even after the pair vanishes', async () => {
-  const { h, mode } = harnessWithFlakyStorefront();
-  h.storefront.foreignWrite('PODS-MENTHOL-4PK', 'wh-main', 7, '2020-01-01T00:00:00.000Z'); // another source's stock
-  h.odoo.seedQuant(h.pod, 11, 5);
-  mode.putStatus = 400;
-  await assert.rejects(h.app.syncStock());
-  mode.putStatus = 0;
-  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 7, 'rejected write changed nothing');
-  moveToQuarantine(h, h.pod, 5);
-  const result = await h.app.syncStock();
-  assert.equal(result.zeroed, 0, 'this install never published the pair');
-  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 7);
-});
-
-test('INBOUND ownership: an AMBIGUOUS failure that did not land (5xx) does not claim a foreign balance either', async () => {
-  const { h, mode } = harnessWithFlakyStorefront();
-  h.storefront.foreignWrite('PODS-MENTHOL-4PK', 'wh-main', 7, '2020-01-01T00:00:00.000Z');
-  h.odoo.seedQuant(h.pod, 11, 5);
-  mode.putStatus = 503;
-  await assert.rejects(h.app.syncStock());
-  mode.putStatus = 0;
-  moveToQuarantine(h, h.pod, 5);
-  assert.equal((await h.app.syncStock()).zeroed, 0, 'the mirror does not prove our write: balance 7, not the 5 we sent');
-  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 7);
-});
-
-test('INBOUND ownership: a pair zeroed by the bridge is released, so a later foreign balance is not zeroed again', async () => {
+test('exclusiveStock: validated as an explicit declaration of mapped locations and SKUs', async () => {
+  const { createOdooErpBridgeApp } = await import('../index.mjs');
   const h = makeHarness();
-  h.odoo.seedQuant(h.pod, 11, 5);
-  await h.app.syncStock();
-  moveToQuarantine(h, h.pod, 5);
-  assert.equal((await h.app.syncStock()).zeroed, 1);
-  h.storefront.foreignWrite('PODS-MENTHOL-4PK', 'wh-main', 9, '2030-01-01T00:00:00.000Z'); // someone else stocks it now
-  assert.equal((await h.app.syncStock()).zeroed, 0);
-  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 9);
-});
-
-test('INBOUND: a fresh (lost) ownership ledger fails safe: nothing is zeroed until pairs are republished', async () => {
-  const h = makeHarness();
-  h.odoo.seedQuant(h.kit, 11, 2);
-  await h.app.syncStock();
-  h.odoo.store['stock.quant'].length = 0;
-  const fresh = makeHarness();
-  fresh.storefront.ledger.set('VAPE-KIT-STARTER:wh-main', 2);
-  assert.equal((await fresh.app.syncStock()).zeroed, 0);
-  assert.equal(fresh.storefront.ledger.get('VAPE-KIT-STARTER:wh-main'), 2);
-});
-
-test('publishedStock: required, and a memory or non-durable ledger is refused outside testMode', async () => {
-  const { createOdooErpBridgeApp, MemoryPublishedStockStore } = await import('../index.mjs');
-  const h = makeHarness();
-  const base = { ...h.base, testMode: undefined, seenEvents: { claim: async () => true, release: async () => {}, durable: true } };
-  assert.throws(() => createOdooErpBridgeApp({ ...base, publishedStock: undefined }), (e) => e.code === 'config_invalid' && e.message.includes('publishedStock'));
-  assert.throws(() => createOdooErpBridgeApp({ ...base, publishedStock: new MemoryPublishedStockStore() }), (e) => e.code === 'config_invalid' && /durable/.test(e.message));
-  assert.ok(createOdooErpBridgeApp({ ...base, publishedStock: { list: async () => [], put: async () => {}, remove: async () => {}, durable: true } }).bridge);
-  assert.throws(() => createOdooErpBridgeApp({ ...base, publishedStock: { list: async () => [], add: async () => {}, durable: true } }), (e) => e.code === 'config_invalid', 'the old add-only shape is not a ledger');
+  const bad = (exclusiveStock) => assert.throws(() => createOdooErpBridgeApp({ ...h.base, exclusiveStock }), (e) => e.code === 'config_invalid' && e.message.includes('exclusiveStock'), JSON.stringify(exclusiveStock));
+  bad('*');
+  bad({ locationId: 'wh-main', skus: '*' });
+  bad([{ locationId: 'unmapped', skus: '*' }]);
+  bad([{ locationId: 'wh-main' }]);
+  bad([{ locationId: 'wh-main', skus: [] }]);
+  bad([{ locationId: 'wh-main', skus: ['OK', ''] }]);
+  bad([{ locationId: 'wh-main', skus: 'ALL' }]);
+  assert.ok(createOdooErpBridgeApp({ ...h.base, exclusiveStock: [{ locationId: 'wh-main', skus: ['A'] }, { locationId: 'wh-main', skus: ['B'] }] }).bridge);
+  assert.ok(createOdooErpBridgeApp({ ...h.base, exclusiveStock: undefined }).bridge);
 });
 
 test('INBOUND: an unreadable Storefront balance read fails the sync before any write', async () => {
-  const owned = new MemoryPublishedStockStore();
-  await owned.put('wh-main', [{ sku: 'VAPE-KIT-STARTER', state: 'owned', onHand: 1, observedAt: '2026-12-06T00:00:00.000Z' }]); // a pair this install published earlier, so the balance read is needed
-  const h = makeHarness({ config: { publishedStock: owned, storefront: { baseUrl: 'https://storefront.example.com', auth: { getAccessToken: async () => 't' }, sleep: async () => {}, fetchImpl: async (u, i) => (new URL(u).pathname.endsWith('/inventory') ? new Response('{}', { status: 503 }) : makeHarness().storefront.fetchImpl(u, i)) } } });
+  const h = makeHarness({ config: { exclusiveStock: EXCLUSIVE_ALL, storefront: { baseUrl: 'https://storefront.example.com', auth: { getAccessToken: async () => 't' }, sleep: async () => {}, fetchImpl: async (u, i) => (new URL(u).pathname.endsWith('/inventory') ? new Response('{}', { status: 503 }) : makeHarness().storefront.fetchImpl(u, i)) } } });
   await assert.rejects(h.app.syncStock());
   assert.equal(h.storefront.levelWrites().length, 0);
 });

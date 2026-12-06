@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MemorySeenEventStore } from './vendor/connector-kit/index.js';
-import { createOdooErpBridgeApp, MemoryPublishedStockStore } from './index.mjs';
+import { createOdooErpBridgeApp } from './index.mjs';
 import { createSimulatedOdoo, SIM_BASE } from './test/support/simulated-odoo.mjs';
 import { createSimulatedStorefront, SF_BASE } from './test/support/simulated-storefront.mjs';
 import { createTestWebhookSigner } from './test/support/signing.mjs';
@@ -36,9 +36,7 @@ export async function runSelfTest() {
       appInstallId: 'inst_01J9Z2R4H5T3W1P8D6F0K9M2C7',
       webhookEndpoint: endpoint,
       authorizationMetadata: signer.keys,
-      seenEvents: new MemorySeenEventStore(),
-      publishedStock: new MemoryPublishedStockStore(),
-      testMode: true,
+      seenEvents: new MemorySeenEventStore(),      testMode: true,
       odooBaseUrl: SIM_BASE,
       odooProtocol: protocol,
       odooCredentials: credentials,

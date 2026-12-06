@@ -2,7 +2,6 @@
 // value is passed in, so two tenants in one process can never see each other's secrets.
 // Failure is always fail-closed at construction, and a message names the field, never its value.
 import { MemorySeenEventStore } from '../vendor/connector-kit/index.js';
-import { MemoryPublishedStockStore, isPublishedStockStore } from './published-stock.mjs';
 import { BridgeError } from './errors.mjs';
 import { collectSecrets, createRedactor } from './redact.mjs';
 import { assertSafeOdooBaseUrl } from './ssrf.mjs';
@@ -72,6 +71,27 @@ function checkQuarantine(q, excluded, mapValues) {
   return { ...q, odooBinIds: [...bins] };
 }
 
+/**
+ * Operator declaration of the Storefront pairs for which Odoo is the EXCLUSIVE stock writer, the only pairs
+ * zero reconciliation may touch (a quant Odoo deleted at zero). `[{ locationId, skus: ['A', 'B'] | '*' }]`.
+ * Default: none, so nothing is ever zeroed by inference. Returns Map<locationId, Set<sku> | '*'>.
+ */
+function checkExclusiveStock(raw, mappedLocations) {
+  const out = new Map();
+  if (raw === undefined) return out;
+  if (!Array.isArray(raw)) throw fail('exclusiveStock', 'must be an array of { locationId, skus }');
+  for (const entry of raw) {
+    if (!nonEmpty(entry?.locationId) || !mappedLocations.has(entry.locationId)) throw fail('exclusiveStock', 'locationId must be a mapped Storefront location');
+    const skus = entry.skus;
+    const valid = skus === '*' || (Array.isArray(skus) && skus.length > 0 && skus.every((sku) => nonEmpty(sku)));
+    if (!valid) throw fail('exclusiveStock', 'skus must be a non-empty array of SKUs, or "*" for the whole location');
+    const previous = out.get(entry.locationId);
+    if (skus === '*' || previous === '*') out.set(entry.locationId, '*');
+    else out.set(entry.locationId, new Set([...(previous ?? []), ...skus]));
+  }
+  return out;
+}
+
 /** Validates and normalises the bridge config. Returns a frozen object, or throws BridgeError('config_invalid'). */
 export function resolveConfig(input = {}) {
   if (!nonEmpty(input.tenant)) throw fail('tenant', 'required (mandatory tenant binding)');
@@ -82,12 +102,6 @@ export function resolveConfig(input = {}) {
   if (typeof store?.claim !== 'function' || typeof store?.release !== 'function') throw fail('seenEvents', 'required');
   if (input.testMode !== true && (store instanceof MemorySeenEventStore || store.durable !== true)) {
     throw fail('seenEvents', 'must be a durable store (durable: true); MemorySeenEventStore is refused outside testMode');
-  }
-
-  const publishedStock = input.publishedStock;
-  if (!isPublishedStockStore(publishedStock)) throw fail('publishedStock', 'required (ownership ledger of pairs this install published)');
-  if (input.testMode !== true && (publishedStock instanceof MemoryPublishedStockStore || publishedStock.durable !== true)) {
-    throw fail('publishedStock', 'must be a durable store (durable: true); MemoryPublishedStockStore is refused outside testMode');
   }
 
   const odooProtocol = input.odooProtocol;
@@ -115,6 +129,7 @@ export function resolveConfig(input = {}) {
   for (const id of quarantineBins) excluded.add(id);
   const stockLocationMap = checkLocations(input.stockLocationMap, excluded);
   const quarantine = checkQuarantine(rawQuarantine, excluded, new Set(stockLocationMap.values()));
+  const exclusiveStock = checkExclusiveStock(input.exclusiveStock, new Set(stockLocationMap.values()));
 
   const redactor = createRedactor(collectSecrets({ odooCredentials, storefrontClientAuth: sf.clientAuth }));
   return Object.freeze({
@@ -123,7 +138,7 @@ export function resolveConfig(input = {}) {
     webhookEndpoint: input.webhookEndpoint,
     authorizationMetadata: input.authorizationMetadata,
     seenEvents: store,
-    publishedStock,
+    exclusiveStock,
     testMode: input.testMode === true,
     odooBaseUrl,
     odooProtocol,

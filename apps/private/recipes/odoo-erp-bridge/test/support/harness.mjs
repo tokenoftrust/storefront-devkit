@@ -1,7 +1,7 @@
 // Shared test harness: a fully wired bridge over the offline Odoo and Storefront simulators.
 import { readFileSync } from 'node:fs';
 import { MemorySeenEventStore } from '../../vendor/connector-kit/index.js';
-import { createOdooErpBridgeApp, MemoryPublishedStockStore } from '../../index.mjs';
+import { createOdooErpBridgeApp } from '../../index.mjs';
 import { createSimulatedOdoo, SIM_BASE } from './simulated-odoo.mjs';
 import { createSimulatedStorefront, SF_BASE } from './simulated-storefront.mjs';
 import { createTestWebhookSigner } from './signing.mjs';
@@ -31,9 +31,7 @@ export function makeHarness({ protocol = 'json2', config = {}, odooOptions = {},
     appInstallId: INSTALL,
     webhookEndpoint: ENDPOINT,
     authorizationMetadata: signer.keys,
-    seenEvents: new MemorySeenEventStore(),
-    publishedStock: new MemoryPublishedStockStore(),
-    testMode: true,
+    seenEvents: new MemorySeenEventStore(),    testMode: true,
     odooBaseUrl: SIM_BASE,
     odooProtocol: protocol,
     odooCredentials: credentials,
