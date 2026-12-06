@@ -1,0 +1,26 @@
+{
+  "$schema": "../../schemas/theme.schema.json",
+  "color": {
+    "bg": "#0E1116",
+    "surface": "#161B22",
+    "surface-2": "#1E252E",
+    "text": "#EDF1F5",
+    "muted": "#98A3B0",
+    "primary": "#187488",
+    "primary-contrast": "#FFFFFF",
+    "accent": "#D9A441",
+    "border": "#27303B",
+    "success": "#3FB27F",
+    "sale": "#D14B4B"
+  },
+  "type": {
+    "display": { "family": "Archivo", "weights": [600, 700] },
+    "body": { "family": "Inter", "weights": [400, 500] },
+    "mono": { "family": "Space Mono", "weights": [400] },
+    "scale": 1.2,
+    "tracking": "-0.01em"
+  },
+  "space": { "base": 4, "containerMaxWidth": "1240px", "sectionRhythm": "clamp(3rem, 7vw, 6rem)" },
+  "shape": { "radius": { "sm": "3px", "md": "6px", "lg": "12px", "full": "999px" } },
+  "brand": { "logoLight": "/brand/logo.svg", "favicon": "/favicon.svg", "motion": "reduced" }
+}

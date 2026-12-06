@@ -1,0 +1,41 @@
+{
+  "id": "prod_example-hemp-gummies",
+  "source": { "platform": "manual", "source_id": "example-hemp-gummies" },
+  "handle": "example-hemp-gummies",
+  "title": "Example Hemp Gummies",
+  "description_html": "<p>Starter fixture. Replace with your own product copy.</p>",
+  "description_text": "Starter fixture. Replace with your own product copy.",
+  "vendor": "Example Hemp Co",
+  "product_type": "Gummies",
+  "tags": ["gummies"],
+  "status": "active",
+  "seo": { "title": "Example Hemp Gummies", "description": "Starter fixture hemp gummies." },
+  "options": [],
+  "images": [],
+  "variants": [
+    {
+      "id": "var_example-hemp-gummies",
+      "source": { "platform": "manual", "source_id": "var_example-hemp-gummies" },
+      "sku": "EXAMPLE-HEMP-GUMMIES",
+      "title": "Default",
+      "price": 29.0,
+      "currency": "USD",
+      "option_values": {},
+      "position": 1,
+      "catalog_link": {
+        "item_id": "REPLACE-WITH-ACCEPTED-CATALOG-ITEM-ID",
+        "accepted_revision_id": "REPLACE-WITH-ACCEPTED-REVISION-ID",
+        "market": "US",
+        "accepted_at": "2026-12-06T00:00:00Z"
+      }
+    }
+  ],
+  "price_range": { "min": 29.0, "max": 29.0, "currency": "USD" },
+  "collections": [],
+  "metafields": [],
+  "metaobject_refs": [{ "type": "lab-coa", "handle": "example-hemp-gummies-batch-001" }],
+  "created_at": "2026-12-06T00:00:00.000Z",
+  "updated_at": "2026-12-06T00:00:00.000Z",
+  "migrated_at": "2026-12-06T00:00:00.000Z",
+  "source_checksum": "template"
+}

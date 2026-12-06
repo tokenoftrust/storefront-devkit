@@ -7,3 +7,5 @@ you paste. Recipes assume you've started from a template and can run `tot dev` /
   a vape/nicotine store.
 - [`add-subscription-option/`](./add-subscription-option/) — offer a subscribe-and-save option the
   platform-safe way (the `purchase_options` data shape — not a custom widget).
+- [`lab-coa-dossier/`](./lab-coa-dossier/) — show a verified batch Lab COA dossier on hemp and
+  supplements product pages (`lab-coa` records + `metaobject_refs`).

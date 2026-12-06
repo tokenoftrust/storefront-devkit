@@ -76,6 +76,8 @@
 - [commerce-minimal](./templates/commerce-minimal/): A clean commerce store.
 - [marketing-minimal](./templates/marketing-minimal/): A marketing / landing site.
 - [regulated-vape](./templates/regulated-vape/): A compliant, age-restricted store.
+- [regulated-hemp](./templates/regulated-hemp/): A compliant hemp / CBD store (hemp-cannabinoids-us) with Lab COA dossiers.
+- [regulated-nicotine-pouch](./templates/regulated-nicotine-pouch/): A compliant oral nicotine pouch store (nicotine-pouch-us).
 
 ## Examples
 

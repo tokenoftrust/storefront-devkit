@@ -1,0 +1,35 @@
+{
+  "$schema": "../../../schemas/home.schema.json",
+  "contract": "block-palette@3",
+  "seoTitle": "Acme Hemp — lab-tested hemp products for adult customers",
+  "seoDescription": "Hemp products with batch lab reports, curated for adult customers. 21+ only.",
+  "blocks": [
+    {
+      "component": "hero",
+      "eyebrow": "Batch-tested",
+      "headline": "Hemp products, with the lab report to prove it",
+      "subhead": "Curated for adult customers. 21+ only.",
+      "ctaLabel": "Shop all",
+      "ctaHref": "/collections"
+    },
+    {
+      "component": "featured_products",
+      "title": "Best sellers",
+      "source": "bestSelling",
+      "limit": 4
+    },
+    {
+      "component": "featured_products",
+      "title": "Tinctures",
+      "eyebrow": "Popular category",
+      "source": { "tag": "tincture" },
+      "limit": 8
+    },
+    {
+      "component": "newsletter",
+      "title": "New batches & offers",
+      "body": "Adults 21+ only. We never share your email.",
+      "placeholder": "Email address"
+    }
+  ]
+}

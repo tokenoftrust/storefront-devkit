@@ -1,0 +1,7 @@
+{
+  "id": "recipe-lab-coa-dossier",
+  "kind": "recipe",
+  "title": "Lab COA dossier (hemp & supplements)",
+  "description": "Show a verified Lab Certificate of Analysis dossier on product pages using lab-coa records referenced by metaobject_refs.",
+  "tags": ["compliance", "hemp", "supplements", "coa", "lab-coa"]
+}
