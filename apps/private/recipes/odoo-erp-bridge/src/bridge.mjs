@@ -264,27 +264,46 @@ export function createOdooBridge(rawConfig) {
    * COMPLETE Odoo read, every pair Storefront still shows above zero at a bridge-owned location and that
    * is absent from the sellable set is reconciled to zero. Nothing from the excluded locations is imported.
    */
-  async function vanishedPairs(items) {
-    const sellable = new Set(items.map((it) => JSON.stringify([it.sku, it.locationId])));
-    const stale = [];
+  async function loadLedger() {
+    const ledger = new Map();
     for (const locationId of new Set(config.stockLocationMap.values())) {
+      ledger.set(locationId, new Map((await config.publishedStock.list(locationId)).map((e) => [e.sku, e])));
+    }
+    return ledger;
+  }
+
+  async function vanishedPairs(items, ledger) {
+    const pairKey = (sku, locationId) => JSON.stringify([sku, locationId]);
+    const sellable = new Set(items.map((it) => pairKey(it.sku, it.locationId)));
+    const stale = [];
+    for (const [locationId, entries] of ledger) {
       // Only pairs THIS install published are ours to zero; the mirror carries no source, so a SKU
       // another system stocks here (or one never published by this bridge) is left untouched.
-      const owned = new Set(await config.publishedStock.list(locationId));
-      if (owned.size === 0) continue;
+      if (entries.size === 0) continue;
       let cursor;
       for (let page = 0; page < 1000; page += 1) {
         const res = await storefront('GET', '/inventory', { query: { locationId, limit: 100, ...(cursor ? { cursor } : {}) } });
         if (!res.ok) throw new BridgeError('storefront_levels_unavailable', `status ${res.status}`);
         for (const row of res.body?.items ?? []) {
-          const balance = row.mirror?.locationId === locationId ? row.mirror.balance : 0;
-          if (Number.isSafeInteger(balance) && balance > 0 && typeof row.sku === 'string' && owned.has(row.sku) && !sellable.has(JSON.stringify([row.sku, locationId]))) {
-            stale.push({ sku: row.sku, locationId, onHand: 0 });
-          }
+          const entry = typeof row.sku === 'string' ? entries.get(row.sku) : undefined;
+          if (!entry) continue;
+          const mirror = row.mirror?.locationId === locationId ? row.mirror : null;
+          const balance = Number.isSafeInteger(mirror?.balance) ? mirror.balance : 0;
+          // A pending entry (outcome of its PUT unknown) counts as ours only if the mirror proves our write:
+          // exactly the quantity we sent, as of our observation or later. Anything else stays unowned.
+          if (entry.state === 'pending' && !(mirror && balance === entry.onHand && Date.parse(mirror.asOf) >= Date.parse(entry.observedAt))) continue;
+          if (balance > 0 && !sellable.has(pairKey(row.sku, locationId))) stale.push({ sku: row.sku, locationId, onHand: 0 });
         }
         cursor = res.body?.nextCursor;
         if (!cursor) break;
         if (page === 999) throw new BridgeError('storefront_levels_unavailable', 'too many pages');
+      }
+      // Unproven pending entries that this sync is not republishing were rejected or never landed: forget them.
+      const staleHere = new Set(stale.filter((st) => st.locationId === locationId).map((st) => st.sku));
+      const drop = [...entries.values()].filter((e) => e.state === 'pending' && !staleHere.has(e.sku) && !sellable.has(pairKey(e.sku, locationId))).map((e) => e.sku);
+      if (drop.length) {
+        await config.publishedStock.remove(locationId, drop);
+        for (const sku of drop) entries.delete(sku);
       }
     }
     return stale;
@@ -323,36 +342,61 @@ export function createOdooBridge(rawConfig) {
       await assertStorefrontLocations();
       const read = await readSellableQuantities();
       const { excludedRows } = read;
-      const stale = await vanishedPairs(read.items);
+      const ledger = await loadLedger();
+      const stale = await vanishedPairs(read.items, ledger);
       const items = [...read.items, ...stale];
-      const fromOdoo = new Set(read.items.map((it) => JSON.stringify([it.sku, it.locationId])));
+      const pairKey = (it) => JSON.stringify([it.sku, it.locationId]);
+      const fromOdoo = new Set(read.items.map(pairKey));
       const observedAt = config.now().toISOString();
+      const byLocation = (list) => {
+        const groups = new Map();
+        for (const it of list) groups.set(it.locationId, [...(groups.get(it.locationId) ?? []), it]);
+        return groups;
+      };
+      const record = async (list, state) => {
+        for (const [locationId, group] of byLocation(list)) {
+          const entries = group.map((it) => ({ sku: it.sku, state, onHand: it.onHand, observedAt: it.observedAt }));
+          await config.publishedStock.put(locationId, entries);
+          for (const e of entries) ledger.get(locationId).set(e.sku, e);
+        }
+      };
+      const forget = async (list) => {
+        for (const [locationId, group] of byLocation(list)) {
+          await config.publishedStock.remove(locationId, group.map((it) => it.sku));
+          for (const it of group) ledger.get(locationId).delete(it.sku);
+        }
+      };
       const skipped = [];
       let sent = 0;
       for (let i = 0; i < items.length; i += LEVELS_BATCH) {
         let batch = items.slice(i, i + LEVELS_BATCH).map((it) => ({ ...it, observedAt }));
-        // Write-ahead ownership: the ledger is written BEFORE the PUT, so a PUT that commits can never be
-        // left without its ownership record (a ledger failure aborts the sync before anything is sent).
-        // Only pairs read from Odoo are recorded, never a reconcile-to-zero row. A PUT that then fails
-        // leaves a pair owned that Odoo does stock at a mapped location, which is a safe over-claim.
-        const byLocation = new Map();
-        for (const it of batch) {
-          if (!fromOdoo.has(JSON.stringify([it.sku, it.locationId]))) continue;
-          byLocation.set(it.locationId, [...(byLocation.get(it.locationId) ?? []), it.sku]);
-        }
-        for (const [locationId, skus] of byLocation) await config.publishedStock.add(locationId, skus);
+        // Pending intent BEFORE the PUT, for pairs read from Odoo that are not already owned. It is not
+        // ownership: it is promoted only when Storefront accepts the write (or later proves it), and removed
+        // when Storefront definitively rejects it, so a rejected write can never claim a foreign balance.
+        const intents = batch.filter((it) => fromOdoo.has(pairKey(it)) && ledger.get(it.locationId)?.get(it.sku)?.state !== 'owned');
+        const intentKeys = new Set(intents.map(pairKey));
+        await record(intents, 'pending');
         for (let attempt = 0; batch.length > 0 && attempt < 25; attempt += 1) {
           const key = await deriveIdempotencyKey('odoo-levels', config.tenant, config.appInstallId, batch);
           const res = await storefront('PUT', '/inventory/levels', { body: { items: batch }, idempotencyKey: key });
           if (res.ok) {
             sent += batch.length;
+            await record(batch.filter((it) => fromOdoo.has(pairKey(it))), 'owned');
+            await forget(batch.filter((it) => !fromOdoo.has(pairKey(it)))); // reconciled to zero: no longer ours
             break;
           }
           // One catalog-unknown SKU refuses the whole atomic batch and names its index: drop it, retry.
           if (res.status === 422 && res.body.code === 'unknown-sku' && Number.isInteger(res.body.index) && batch[res.body.index]) {
-            skipped.push(batch[res.body.index].sku);
+            const dropped = batch[res.body.index];
+            skipped.push(dropped.sku);
+            if (intentKeys.has(pairKey(dropped))) await forget([dropped]);
             batch = batch.filter((_, idx) => idx !== res.body.index);
             continue;
+          }
+          // A definitive rejection (4xx other than timeout/conflict/rate-limit) means nothing was written:
+          // forget the intents. Anything else (5xx, network) is ambiguous: keep them pending for the mirror to settle.
+          if (res.status >= 400 && res.status < 500 && ![408, 409, 425, 429].includes(res.status)) {
+            await forget(batch.filter((it) => intentKeys.has(pairKey(it))));
           }
           throw new BridgeError('storefront_levels_refused', `status ${res.status} ${res.body.code ?? ''}`.trim());
         }

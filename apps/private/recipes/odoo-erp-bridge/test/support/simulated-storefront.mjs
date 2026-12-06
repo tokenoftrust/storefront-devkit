@@ -10,6 +10,7 @@ export function createSimulatedStorefront() {
   const catalog = new Set();
   const orders = new Map();
   const ledger = new Map();
+  const asOfByKey = new Map();
   const receipts = new Map();
   const requests = [];
 
@@ -22,6 +23,11 @@ export function createSimulatedStorefront() {
       locations.set(locationId, { locationId, name, kind, isFulfillable, status, updatedAt: '2026-12-06T00:00:00.000Z' });
     },
     seedSku: (sku) => catalog.add(sku),
+    /** A write from ANOTHER source: sets the balance and its as-of time without going through the bridge. */
+    foreignWrite(sku, locationId, balance, asOf) {
+      ledger.set(`${sku}:${locationId}`, balance);
+      asOfByKey.set(`${sku}:${locationId}`, asOf);
+    },
     seedOrder: (order) => orders.set(order.id, order),
     levelWrites: () => requests.filter((r) => r.method === 'PUT' && r.path === '/inventory/levels'),
 
@@ -47,7 +53,7 @@ export function createSimulatedStorefront() {
         const skus = [...catalog].sort();
         const page = skus.slice(start, start + limit).map((sku) => {
           const balance = ledger.get(`${sku}:${locationId}`);
-          return { sku, available: false, ...(balance === undefined ? {} : { mirror: { locationId, balance, asOf: '2026-12-06T00:00:00.000Z' } }) };
+          return { sku, available: false, ...(balance === undefined ? {} : { mirror: { locationId, balance, asOf: asOfByKey.get(`${sku}:${locationId}`) ?? '2026-12-06T00:00:00.000Z' } }) };
         });
         const next = start + limit < skus.length ? String(start + limit) : undefined;
         return json(200, { items: page, pageSize: limit, total: skus.length, ...(next ? { nextCursor: next } : {}) });
@@ -82,6 +88,7 @@ export function createSimulatedStorefront() {
           const k = `${item.sku}:${item.locationId}`;
           const before = ledger.get(k) ?? 0;
           ledger.set(k, item.onHand);
+          asOfByKey.set(k, item.observedAt); // the mirror is as of the write's observation, like the real contract
           return { ...item, quantityDelta: item.onHand - before, balance: item.onHand };
         });
         const response = { receiptId: `rcpt_${receipts.size + 1}`, asOf: '2026-12-06T00:00:00.000Z', items };

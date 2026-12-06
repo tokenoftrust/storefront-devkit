@@ -3,6 +3,7 @@ import test from 'node:test';
 import { assertClosedPicking, buildQuarantinePickingVals, externalRef } from '../src/dto.mjs';
 import { MemoryPublishedStockStore } from '../index.mjs';
 import { fixture, makeHarness } from './support/harness.mjs';
+import { SF_BASE } from './support/simulated-storefront.mjs';
 
 const seedStock = (h) => {
   h.odoo.seedQuant(h.pod, 11, 5); // sellable main warehouse
@@ -144,36 +145,95 @@ test('INBOUND: only pairs THIS install published are zeroed; a Storefront-only o
   assert.equal(JSON.parse(h.storefront.levelWrites().at(-1).rawBody).items.some((it) => it.sku === 'STOREFRONT-ONLY-SKU'), false);
 });
 
-test('INBOUND: a ledger write failure never leaves a committed publication without ownership (write-ahead)', async () => {
+// A harness whose Storefront can reject (or fail) the next levels PUT, over the real simulator.
+function harnessWithFlakyStorefront({ ledgerOverride } = {}) {
+  const mode = { putStatus: 0 };
+  let sim;
+  const h = makeHarness({
+    config: {
+      ...(ledgerOverride ? { publishedStock: ledgerOverride } : {}),
+      storefront: {
+        baseUrl: SF_BASE,
+        auth: { getAccessToken: async () => 'EXAMPLE_TOKEN' },
+        sleep: async () => {},
+        fetchImpl: async (u, i) => {
+          if (mode.putStatus && (i?.method ?? 'GET') === 'PUT' && new URL(u).pathname.endsWith('/inventory/levels')) {
+            // Persistent until the test clears it, so the client's own 5xx retries cannot slip a write through.
+            return new Response(JSON.stringify({ code: 'x' }), { status: mode.putStatus, headers: { 'content-type': 'application/json' } });
+          }
+          return sim.fetchImpl(u, i);
+        },
+      },
+    },
+  });
+  sim = h.storefront;
+  return { h, mode };
+}
+const moveToQuarantine = (h, productId, qty) => {
+  h.odoo.store['stock.quant'].length = 0;
+  h.odoo.seedQuant(productId, 12, qty);
+};
+
+test('INBOUND ownership: a COMMITTED publication followed by a local ledger failure is still zeroed once it vanishes', async () => {
   const inner = new MemoryPublishedStockStore();
-  let failNext = true;
+  let failPromotion = true;
   const flaky = {
     durable: false,
     list: (loc) => inner.list(loc),
-    add: async (loc, skus) => {
-      if (failNext) {
-        failNext = false;
+    remove: (loc, skus) => inner.remove(loc, skus),
+    put: async (loc, entries) => {
+      if (failPromotion && entries.some((e) => e.state === 'owned')) {
+        failPromotion = false;
         throw new Error('ledger unavailable');
       }
-      return inner.add(loc, skus);
+      return inner.put(loc, entries);
     },
   };
   const h = makeHarness({ config: { publishedStock: flaky } });
   h.odoo.seedQuant(h.pod, 11, 5);
-  await assert.rejects(h.app.syncStock());
-  assert.equal(h.storefront.levelWrites().length, 0, 'nothing is published when ownership could not be recorded');
-  // The same five units move wholly to quarantine before the retry; the ledger is healthy again.
-  h.odoo.store['stock.quant'].length = 0;
-  h.odoo.seedQuant(h.pod, 12, 5);
-  await h.app.syncStock();
-  h.odoo.store['stock.quant'].length = 0;
-  h.odoo.seedQuant(h.pod, 11, 5);
-  await h.app.syncStock(); // published again, now owned
-  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 5);
-  h.odoo.store['stock.quant'].length = 0;
-  h.odoo.seedQuant(h.pod, 12, 5);
-  assert.equal((await h.app.syncStock()).zeroed, 1);
+  await assert.rejects(h.app.syncStock(), 'the promotion write failed after Storefront accepted the PUT');
+  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 5, 'the remote write did commit');
+  moveToQuarantine(h, h.pod, 5);
+  const result = await h.app.syncStock();
+  assert.equal(result.zeroed, 1, 'the mirror proves our write (exact quantity, as of our observation)');
   assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 0);
+});
+
+test('INBOUND ownership: a REJECTED publication never claims a foreign balance, even after the pair vanishes', async () => {
+  const { h, mode } = harnessWithFlakyStorefront();
+  h.storefront.foreignWrite('PODS-MENTHOL-4PK', 'wh-main', 7, '2020-01-01T00:00:00.000Z'); // another source's stock
+  h.odoo.seedQuant(h.pod, 11, 5);
+  mode.putStatus = 400;
+  await assert.rejects(h.app.syncStock());
+  mode.putStatus = 0;
+  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 7, 'rejected write changed nothing');
+  moveToQuarantine(h, h.pod, 5);
+  const result = await h.app.syncStock();
+  assert.equal(result.zeroed, 0, 'this install never published the pair');
+  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 7);
+});
+
+test('INBOUND ownership: an AMBIGUOUS failure that did not land (5xx) does not claim a foreign balance either', async () => {
+  const { h, mode } = harnessWithFlakyStorefront();
+  h.storefront.foreignWrite('PODS-MENTHOL-4PK', 'wh-main', 7, '2020-01-01T00:00:00.000Z');
+  h.odoo.seedQuant(h.pod, 11, 5);
+  mode.putStatus = 503;
+  await assert.rejects(h.app.syncStock());
+  mode.putStatus = 0;
+  moveToQuarantine(h, h.pod, 5);
+  assert.equal((await h.app.syncStock()).zeroed, 0, 'the mirror does not prove our write: balance 7, not the 5 we sent');
+  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 7);
+});
+
+test('INBOUND ownership: a pair zeroed by the bridge is released, so a later foreign balance is not zeroed again', async () => {
+  const h = makeHarness();
+  h.odoo.seedQuant(h.pod, 11, 5);
+  await h.app.syncStock();
+  moveToQuarantine(h, h.pod, 5);
+  assert.equal((await h.app.syncStock()).zeroed, 1);
+  h.storefront.foreignWrite('PODS-MENTHOL-4PK', 'wh-main', 9, '2030-01-01T00:00:00.000Z'); // someone else stocks it now
+  assert.equal((await h.app.syncStock()).zeroed, 0);
+  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 9);
 });
 
 test('INBOUND: a fresh (lost) ownership ledger fails safe: nothing is zeroed until pairs are republished', async () => {
@@ -193,12 +253,13 @@ test('publishedStock: required, and a memory or non-durable ledger is refused ou
   const base = { ...h.base, testMode: undefined, seenEvents: { claim: async () => true, release: async () => {}, durable: true } };
   assert.throws(() => createOdooErpBridgeApp({ ...base, publishedStock: undefined }), (e) => e.code === 'config_invalid' && e.message.includes('publishedStock'));
   assert.throws(() => createOdooErpBridgeApp({ ...base, publishedStock: new MemoryPublishedStockStore() }), (e) => e.code === 'config_invalid' && /durable/.test(e.message));
-  assert.ok(createOdooErpBridgeApp({ ...base, publishedStock: { list: async () => [], add: async () => {}, durable: true } }).bridge);
+  assert.ok(createOdooErpBridgeApp({ ...base, publishedStock: { list: async () => [], put: async () => {}, remove: async () => {}, durable: true } }).bridge);
+  assert.throws(() => createOdooErpBridgeApp({ ...base, publishedStock: { list: async () => [], add: async () => {}, durable: true } }), (e) => e.code === 'config_invalid', 'the old add-only shape is not a ledger');
 });
 
 test('INBOUND: an unreadable Storefront balance read fails the sync before any write', async () => {
   const owned = new MemoryPublishedStockStore();
-  await owned.add('wh-main', ['VAPE-KIT-STARTER']); // a pair this install published earlier, so the balance read is needed
+  await owned.put('wh-main', [{ sku: 'VAPE-KIT-STARTER', state: 'owned', onHand: 1, observedAt: '2026-12-06T00:00:00.000Z' }]); // a pair this install published earlier, so the balance read is needed
   const h = makeHarness({ config: { publishedStock: owned, storefront: { baseUrl: 'https://storefront.example.com', auth: { getAccessToken: async () => 't' }, sleep: async () => {}, fetchImpl: async (u, i) => (new URL(u).pathname.endsWith('/inventory') ? new Response('{}', { status: 503 }) : makeHarness().storefront.fetchImpl(u, i)) } } });
   await assert.rejects(h.app.syncStock());
   assert.equal(h.storefront.levelWrites().length, 0);
