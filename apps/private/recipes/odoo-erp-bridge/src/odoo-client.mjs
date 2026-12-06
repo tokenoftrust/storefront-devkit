@@ -65,9 +65,13 @@ export function createOdooClient({ baseUrl, protocol, credentials, dns, fetchImp
   }
 
   function failure(status, json, raw) {
+    // The upstream text is read ONLY to classify a unique-key violation. It never reaches the error:
+    // Odoo prose can quote record data (names, contacts), so the message is a stable local diagnostic.
     const detail = json?.error?.data?.message ?? json?.error?.message ?? json?.message ?? raw ?? '';
-    const code = UNIQUE_VIOLATION.test(String(detail)) ? 'odoo_unique_violation' : status ? `odoo_http_${status}` : 'odoo_rpc_error';
-    return new BridgeError(code, redactor.text(String(detail)).slice(0, 300));
+    const unique = UNIQUE_VIOLATION.test(String(detail));
+    const code = unique ? 'odoo_unique_violation' : status ? `odoo_http_${status}` : 'odoo_rpc_error';
+    const rpcCode = Number.isSafeInteger(json?.error?.code) ? json.error.code : null;
+    return new BridgeError(code, status ? `http ${status}` : `rpc code ${rpcCode ?? 'unknown'}`);
   }
 
   async function json2(model, method, body) {

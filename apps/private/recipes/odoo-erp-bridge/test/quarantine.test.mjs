@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { externalRef } from '../src/dto.mjs';
+import { assertClosedPicking, buildQuarantinePickingVals, externalRef } from '../src/dto.mjs';
 import { fixture, makeHarness } from './support/harness.mjs';
 
 const seedStock = (h) => {
@@ -56,6 +56,78 @@ test('OUTBOUND: resolveReturnLines returning nothing fails closed without a pick
   const h = makeHarness({ config: { quarantine: { ...makeHarness().base.quarantine, resolveReturnLines: async () => [] } } });
   assert.equal((await h.deliver(fixture('order.refunded'))).status, 500);
   assert.equal(h.odoo.count('stock.picking'), 0);
+});
+
+test('OUTBOUND: stock.move fields are version-correct (Odoo 19 has no name, Odoo 18 requires it) and the strict ORM accepts both', async () => {
+  const j2 = makeHarness({ protocol: 'json2' });
+  const rpc = makeHarness({ protocol: 'jsonrpc' });
+  for (const h of [j2, rpc]) {
+    await h.deliver(fixture('order.created'));
+    assert.equal((await h.deliver(fixture('order.refunded'))).status, 202);
+  }
+  assert.deepEqual(Object.keys(j2.odoo.store['stock.picking'][0].moves[0]).sort(), ['location_dest_id', 'location_id', 'product_id', 'product_uom_qty']);
+  assert.deepEqual(Object.keys(rpc.odoo.store['stock.picking'][0].moves[0]).sort(), ['location_dest_id', 'location_id', 'name', 'product_id', 'product_uom_qty']);
+});
+
+test('DTO contract: the move key set follows the Odoo version and fails closed for an unknown one', () => {
+  const args = { ref: 'r', pickingTypeId: 3, sourceLocationId: 5, binId: 12, lines: [{ sku: 'A', quantity: 1 }], productIds: new Map([['A', 9]]) };
+  assert.ok(!('name' in buildQuarantinePickingVals({ ...args, odooVersion: 19 }).move_ids[0][2]));
+  assert.equal(buildQuarantinePickingVals({ ...args, odooVersion: 18 }).move_ids[0][2].name, 'A');
+  for (const odooVersion of [undefined, 17, 20, '19']) assert.throws(() => buildQuarantinePickingVals({ ...args, odooVersion }), (e) => e.code === 'config_invalid', String(odooVersion));
+  assert.throws(() => assertClosedPicking(buildQuarantinePickingVals({ ...args, odooVersion: 18 }), 19), (e) => e.code === 'pii_or_unknown_field');
+});
+
+for (const protocol of ['json2', 'jsonrpc']) {
+  test(`[${protocol}] OUTBOUND: a validate that returns a wizard is NOT acknowledged; the retry finishes the same picking`, async () => {
+    const h = makeHarness({ protocol });
+    await h.deliver(fixture('order.created'));
+    h.odoo.setValidateWizard(true);
+    const first = await h.deliver(fixture('order.refunded'));
+    assert.equal(first.status, 500, 'a draft picking must not be acknowledged');
+    assert.equal(h.odoo.store['stock.picking'][0].state, 'draft');
+    h.odoo.setValidateWizard(false);
+    const retry = await h.deliver(fixture('order.refunded'));
+    assert.equal(retry.status, 202);
+    assert.equal(h.odoo.count('stock.picking'), 1, 'the same picking, never a second one');
+    assert.equal(h.odoo.store['stock.picking'][0].state, 'done');
+    assert.equal(h.odoo.store['stock.picking'][0].location_dest_id, 12);
+  });
+}
+
+test('INBOUND: stock moved wholly into quarantine is reconciled to zero, and the quarantine quantity is never imported', async () => {
+  const h = makeHarness();
+  const quant = (productId, locationId, quantity) => h.odoo.store['stock.quant'].push({ id: 5000 + h.odoo.store['stock.quant'].length, product_id: productId, location_id: locationId, quantity });
+  quant(h.pod, 11, 5);
+  await h.app.syncStock();
+  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 5);
+  // Odoo deletes the emptied quant; the same five units now exist only in the quarantine bin.
+  h.odoo.store['stock.quant'].length = 0;
+  quant(h.pod, 12, 5);
+  const result = await h.app.syncStock();
+  assert.equal(result.zeroed, 1);
+  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 0, 'no stale sellable stock');
+  assert.equal([...h.storefront.ledger.entries()].some(([k, v]) => v === 5 && k !== 'PODS-MENTHOL-4PK:wh-main'), false);
+  assert.equal([...h.storefront.ledger.keys()].some((k) => k.includes('odoo-quarantine')), false, 'quarantine units are not imported anywhere');
+  const last = JSON.parse(h.storefront.levelWrites().at(-1).rawBody);
+  assert.deepEqual(last.items.map(({ sku, locationId, onHand }) => ({ sku, locationId, onHand })), [{ sku: 'PODS-MENTHOL-4PK', locationId: 'wh-main', onHand: 0 }]);
+});
+
+test('INBOUND: a SKU that sold out entirely (no Odoo quant left) is zeroed, and an untouched zero is not re-sent', async () => {
+  const h = makeHarness();
+  h.odoo.seedQuant(h.pod, 11, 4);
+  h.odoo.seedQuant(h.kit, 11, 2);
+  await h.app.syncStock();
+  h.odoo.store['stock.quant'].splice(0, 1); // pods sold out, quant deleted by Odoo
+  assert.equal((await h.app.syncStock()).zeroed, 1);
+  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 0);
+  assert.equal(h.storefront.ledger.get('VAPE-KIT-STARTER:wh-main'), 2);
+  assert.equal((await h.app.syncStock()).zeroed, 0, 'already zero, nothing to reconcile');
+});
+
+test('INBOUND: an unreadable Storefront balance read fails the sync before any write', async () => {
+  const h = makeHarness({ config: { storefront: { baseUrl: 'https://storefront.example.com', auth: { getAccessToken: async () => 't' }, sleep: async () => {}, fetchImpl: async (u, i) => (new URL(u).pathname.endsWith('/inventory') ? new Response('{}', { status: 503 }) : makeHarness().storefront.fetchImpl(u, i)) } } });
+  await assert.rejects(h.app.syncStock());
+  assert.equal(h.storefront.levelWrites().length, 0);
 });
 
 test('INBOUND: quarantine, non-fulfillable and unmapped Odoo locations never reach Storefront availability', async () => {

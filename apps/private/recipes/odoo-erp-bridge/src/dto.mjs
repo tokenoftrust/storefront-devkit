@@ -6,7 +6,19 @@ import { BridgeError } from './errors.mjs';
 export const SALE_ORDER_KEYS = Object.freeze(['partner_id', 'client_order_ref', 'x_tot_event_id', 'x_tot_order_id', 'order_line']);
 export const SALE_LINE_KEYS = Object.freeze(['product_id', 'name', 'product_uom_qty', 'price_unit']);
 export const PICKING_KEYS = Object.freeze(['picking_type_id', 'location_id', 'location_dest_id', 'origin', 'x_tot_event_id', 'move_ids']);
-export const MOVE_KEYS = Object.freeze(['name', 'product_id', 'product_uom_qty', 'location_id', 'location_dest_id']);
+// stock.move differs by Odoo version: 18 requires `name`; 19 dropped the field and its ORM create
+// rejects unknown fields. The pinned protocol decides the version (json2 = Odoo 19, jsonrpc = Odoo 18).
+export const MOVE_KEYS_BY_VERSION = Object.freeze({
+  18: Object.freeze(['name', 'product_id', 'product_uom_qty', 'location_id', 'location_dest_id']),
+  19: Object.freeze(['product_id', 'product_uom_qty', 'location_id', 'location_dest_id']),
+});
+export const odooVersionFor = (protocol) => (protocol === 'json2' ? 19 : protocol === 'jsonrpc' ? 18 : null);
+
+function moveKeys(odooVersion) {
+  const keys = Number.isInteger(odooVersion) ? MOVE_KEYS_BY_VERSION[odooVersion] : undefined;
+  if (!keys) throw fail('config_invalid', 'odoo version for stock.move');
+  return keys;
+}
 export const STATUS_KEYS = Object.freeze(['x_tot_fulfillment_status', 'x_tot_last_event_id']);
 
 const FORBIDDEN_FIELD = /^(?:email|phone|mobile|name_?first|firstname|lastname|fullname|street\d?|address\d?|line[12]|city|zip|postal.*|region|state_id|country.*|recipient|ship.?to|customer.*|contact.*|birth.*|dob|ssn|identifier)$/i;
@@ -46,16 +58,23 @@ export function buildSaleOrderVals({ partnerId, ref, eventId, orderId, lines, pr
   return assertClosedSaleOrder(vals);
 }
 
-export function buildQuarantinePickingVals({ ref, pickingTypeId, sourceLocationId, binId, lines, productIds }) {
+export function buildQuarantinePickingVals({ ref, pickingTypeId, sourceLocationId, binId, lines, productIds, odooVersion }) {
+  const keys = moveKeys(odooVersion);
   const vals = {
     picking_type_id: pickingTypeId,
     location_id: sourceLocationId,
     location_dest_id: binId,
     origin: ref,
     x_tot_event_id: ref,
-    move_ids: lines.map((l) => [0, 0, { name: l.sku, product_id: productIds.get(l.sku), product_uom_qty: l.quantity, location_id: sourceLocationId, location_dest_id: binId }]),
+    move_ids: lines.map((l) => [
+      0,
+      0,
+      Object.fromEntries(
+        Object.entries({ name: l.sku, product_id: productIds.get(l.sku), product_uom_qty: l.quantity, location_id: sourceLocationId, location_dest_id: binId }).filter(([k]) => keys.includes(k)),
+      ),
+    ]),
   };
-  return assertClosedPicking(vals);
+  return assertClosedPicking(vals, odooVersion);
 }
 
 export function buildStatusVals({ status, eventId }) {
@@ -80,11 +99,14 @@ export function assertClosedSaleOrder(vals) {
   return vals;
 }
 
-export function assertClosedPicking(vals) {
+export function assertClosedPicking(vals, odooVersion) {
+  const keys = moveKeys(odooVersion);
   assertClosed(vals, PICKING_KEYS, 'stock.picking');
   for (const cmd of vals.move_ids) {
     if (!Array.isArray(cmd) || cmd[0] !== 0 || cmd[1] !== 0) throw fail('pii_or_unknown_field', 'stock.picking.move command');
-    assertClosed(cmd[2], MOVE_KEYS, 'stock.move');
+    assertClosed(cmd[2], keys, 'stock.move');
+    // Every version-required key must be present too, so a move is never half-built.
+    for (const key of keys) if (!(key in cmd[2])) throw fail('pii_or_unknown_field', `stock.move.${key} missing`);
   }
   return vals;
 }

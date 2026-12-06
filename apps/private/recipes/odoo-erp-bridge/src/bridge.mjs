@@ -8,6 +8,7 @@ import {
   buildSaleOrderVals,
   buildStatusVals,
   externalRef,
+  odooVersionFor,
   pickOrderLines,
 } from './dto.mjs';
 import { BridgeError } from './errors.mjs';
@@ -178,18 +179,28 @@ export function createOdooBridge(rawConfig) {
     if (lines.length === 0) throw new BridgeError('return_lines_unavailable', 'no lines to receive');
     const ref = externalRef('refund', config.tenant, refundId);
     const productIds = await productIdsFor(lines.map((l) => l.sku));
-    const vals = buildQuarantinePickingVals({ ref, pickingTypeId: q.pickingTypeId, sourceLocationId: q.sourceLocationId, binId: q.receiveBinId, lines, productIds });
+    const vals = buildQuarantinePickingVals({ ref, pickingTypeId: q.pickingTypeId, sourceLocationId: q.sourceLocationId, binId: q.receiveBinId, lines, productIds, odooVersion: odooVersionFor(config.odooProtocol) });
     if (!config.excludedOdooLocationIds.has(String(vals.location_dest_id))) {
       throw new BridgeError('quarantine_unconfigured', 'destination is not a configured quarantine bin');
     }
     // Step 1: the picking (one atomic create with its moves). Step 2: validate it. A failure between
     // them leaves a draft picking that the retry finds by reference and validates, never a second one.
     const { record, created } = await ensureRecord('stock.picking', 'x_tot_event_id', ref, ['id', 'state', 'location_dest_id'], vals);
-    const destId = Array.isArray(record.location_dest_id) ? record.location_dest_id[0] : record.location_dest_id;
-    if (destId !== undefined && !config.excludedOdooLocationIds.has(String(destId))) {
+    const destOf = (row) => String(Array.isArray(row.location_dest_id) ? row.location_dest_id[0] : row.location_dest_id);
+    // A record found by reference must itself be bound for a quarantine bin; one we just created was built
+    // with the configured bin and is re-read below after validation.
+    if (!created && (record.location_dest_id === undefined || !config.excludedOdooLocationIds.has(destOf(record)))) {
       throw new BridgeError('quarantine_unconfigured', 'existing picking is not bound for a quarantine bin');
     }
-    if (record.state !== 'done') await odoo.call('stock.picking', 'button_validate', [record.id]);
+    if (record.state !== 'done') {
+      await odoo.call('stock.picking', 'button_validate', [record.id]);
+      // button_validate can answer with a wizard (backorder, immediate transfer) BEFORE anything is done, and
+      // a non-error reply proves nothing. Acknowledge only what Odoo itself reports: done, in a quarantine bin.
+      // Otherwise fail so the sender redelivers; the retry finds this same picking by reference.
+      const after = await findOne('stock.picking', [['id', '=', record.id]], ['id', 'state', 'location_dest_id']);
+      if (after?.state !== 'done') throw new BridgeError('quarantine_validation_incomplete', 'picking is not done after validation');
+      if (!config.excludedOdooLocationIds.has(destOf(after))) throw new BridgeError('quarantine_unconfigured', 'validated picking is not in a quarantine bin');
+    }
     return { action: created ? 'quarantine-received' : 'quarantine-resumed', odooPickingId: record.id };
   }
 
@@ -247,6 +258,34 @@ export function createOdooBridge(rawConfig) {
     return { items, excludedRows };
   }
 
+  /**
+   * Odoo deletes a quant when its quantity reaches zero, so a SKU that moved wholly to quarantine (or was
+   * sold out) simply VANISHES from the sellable read and would keep its last published quantity. After a
+   * COMPLETE Odoo read, every pair Storefront still shows above zero at a bridge-owned location and that
+   * is absent from the sellable set is reconciled to zero. Nothing from the excluded locations is imported.
+   */
+  async function vanishedPairs(items) {
+    const sellable = new Set(items.map((it) => JSON.stringify([it.sku, it.locationId])));
+    const stale = [];
+    for (const locationId of new Set(config.stockLocationMap.values())) {
+      let cursor;
+      for (let page = 0; page < 1000; page += 1) {
+        const res = await storefront('GET', '/inventory', { query: { locationId, limit: 100, ...(cursor ? { cursor } : {}) } });
+        if (!res.ok) throw new BridgeError('storefront_levels_unavailable', `status ${res.status}`);
+        for (const row of res.body?.items ?? []) {
+          const balance = row.mirror?.locationId === locationId ? row.mirror.balance : 0;
+          if (Number.isSafeInteger(balance) && balance > 0 && typeof row.sku === 'string' && !sellable.has(JSON.stringify([row.sku, locationId]))) {
+            stale.push({ sku: row.sku, locationId, onHand: 0 });
+          }
+        }
+        cursor = res.body?.nextCursor;
+        if (!cursor) break;
+        if (page === 999) throw new BridgeError('storefront_levels_unavailable', 'too many pages');
+      }
+    }
+    return stale;
+  }
+
   return {
     config: { tenant: config.tenant, appInstallId: config.appInstallId, odooProtocol: config.odooProtocol },
 
@@ -278,7 +317,10 @@ export function createOdooBridge(rawConfig) {
      */
     async syncStock() {
       await assertStorefrontLocations();
-      const { items, excludedRows } = await readSellableQuantities();
+      const read = await readSellableQuantities();
+      const { excludedRows } = read;
+      const stale = await vanishedPairs(read.items);
+      const items = [...read.items, ...stale];
       const observedAt = config.now().toISOString();
       const skipped = [];
       let sent = 0;
@@ -300,7 +342,7 @@ export function createOdooBridge(rawConfig) {
           throw new BridgeError('storefront_levels_refused', `status ${res.status} ${res.body.code ?? ''}`.trim());
         }
       }
-      return { sent, skipped, excludedRows };
+      return { sent, skipped, excludedRows, zeroed: stale.length };
     },
   };
 }

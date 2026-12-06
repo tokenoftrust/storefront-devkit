@@ -7,11 +7,40 @@ export const SIM_BASE = 'https://odoo.example.com';
 const MANY2ONE = new Set(['product_id', 'location_id', 'location_dest_id', 'partner_id']);
 const UNIQUE = { 'sale.order': 'client_order_ref', 'stock.picking': 'x_tot_event_id' };
 
-export function createSimulatedOdoo({ protocol, credentials, ignoreQuantDomain = false, echoRequestInErrors = false } = {}) {
+// Strict per-version create schemas, like Odoo's ORM: an unknown field is refused and a version-required
+// field is mandatory. Odoo 18 stock.move requires `name`; Odoo 19 dropped it (json2 = 19, jsonrpc = 18).
+const FIELDS = (protocol) => ({
+  'sale.order': { allowed: ['partner_id', 'client_order_ref', 'x_tot_event_id', 'x_tot_order_id', 'order_line'], required: ['partner_id', 'client_order_ref'] },
+  'sale.order.line': { allowed: ['product_id', 'name', 'product_uom_qty', 'price_unit'], required: ['product_id', 'product_uom_qty'] },
+  'stock.picking': { allowed: ['picking_type_id', 'location_id', 'location_dest_id', 'origin', 'x_tot_event_id', 'move_ids'], required: ['picking_type_id', 'location_id', 'location_dest_id'] },
+  'stock.move': {
+    allowed: protocol === 'json2' ? ['product_id', 'product_uom_qty', 'location_id', 'location_dest_id'] : ['name', 'product_id', 'product_uom_qty', 'location_id', 'location_dest_id'],
+    required: protocol === 'json2' ? ['product_id', 'product_uom_qty', 'location_id', 'location_dest_id'] : ['name', 'product_id', 'product_uom_qty', 'location_id', 'location_dest_id'],
+  },
+});
+
+export function createSimulatedOdoo({ protocol, credentials, ignoreQuantDomain = false, echoRequestInErrors = false, upstreamProse = '' } = {}) {
   const store = { 'sale.order': [], 'stock.picking': [], 'product.product': [], 'stock.quant': [] };
   const requests = [];
   const failures = [];
   let nextId = 100;
+  let validateWizard = false;
+  const schema = FIELDS(protocol);
+
+  function assertFields(model, vals) {
+    const { allowed, required } = schema[model];
+    for (const key of Object.keys(vals)) {
+      if (!allowed.includes(key)) throw Object.assign(new Error(`Invalid field '${key}' in '${model}'`), { status: 400 });
+    }
+    for (const key of required) {
+      if (!(key in vals)) throw Object.assign(new Error(`Missing required value for the field '${key}' (${model})`), { status: 400 });
+    }
+  }
+  function assertCreate(model, vals) {
+    assertFields(model, vals);
+    for (const [, , v] of vals.order_line ?? []) assertFields('sale.order.line', v);
+    for (const [, , v] of vals.move_ids ?? []) assertFields('stock.move', v);
+  }
 
   const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
@@ -53,6 +82,7 @@ export function createSimulatedOdoo({ protocol, credentials, ignoreQuantDomain =
     }
     if (method === 'create') {
       const vals = args.vals;
+      if (schema[model]) assertCreate(model, vals);
       const key = UNIQUE[model];
       if (key && rows.some((r) => r[key] === vals[key])) {
         throw Object.assign(new Error(`duplicate key value violates unique constraint "${model.replace('.', '_')}_${key}_uniq"`), { status: 400 });
@@ -70,6 +100,9 @@ export function createSimulatedOdoo({ protocol, credentials, ignoreQuantDomain =
       return true;
     }
     if (method === 'button_validate') {
+      // Odoo answers with a wizard action (backorder / immediate transfer) BEFORE _action_done: not an
+      // error, and nothing is done yet.
+      if (validateWizard) return { type: 'ir.actions.act_window', res_model: 'stock.backorder.confirmation', view_mode: 'form', target: 'new' };
       for (const id of args.ids) rows.find((r) => r.id === id).state = 'done';
       return true;
     }
@@ -90,7 +123,8 @@ export function createSimulatedOdoo({ protocol, credentials, ignoreQuantDomain =
     return result;
   }
 
-  const errorText = (err, bodyText) => (echoRequestInErrors ? `${err.message} while handling ${bodyText}` : err.message);
+  // `upstreamProse` stands for free text Odoo may quote from its records (names, contacts) in an error.
+  const errorText = (err, bodyText) => `${err.message}${upstreamProse ? ` :: ${upstreamProse}` : ''}${echoRequestInErrors ? ` while handling ${bodyText}` : ''}`;
 
   return {
     store,
@@ -105,6 +139,9 @@ export function createSimulatedOdoo({ protocol, credentials, ignoreQuantDomain =
     },
     failNext(model, method, mode = 'before-commit') {
       failures.push({ model, method, mode });
+    },
+    setValidateWizard(on) {
+      validateWizard = Boolean(on);
     },
     count: (model) => store[model].length,
 

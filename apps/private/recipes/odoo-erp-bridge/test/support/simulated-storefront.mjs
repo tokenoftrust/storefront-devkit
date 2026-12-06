@@ -39,6 +39,20 @@ export function createSimulatedStorefront() {
       }
       if (method === 'GET' && path === '/inventory/locations') return json(200, { items: [...locations.values()] });
 
+      if (method === 'GET' && path === '/inventory') {
+        // Whole catalog in sku ASC order, `mirror` only where the ledger has a row at `locationId`.
+        const locationId = url.searchParams.get('locationId') ?? 'unspecified';
+        const limit = Math.min(100, Number(url.searchParams.get('limit') ?? 50));
+        const start = Number(url.searchParams.get('cursor') ?? 0);
+        const skus = [...catalog].sort();
+        const page = skus.slice(start, start + limit).map((sku) => {
+          const balance = ledger.get(`${sku}:${locationId}`);
+          return { sku, available: false, ...(balance === undefined ? {} : { mirror: { locationId, balance, asOf: '2026-12-06T00:00:00.000Z' } }) };
+        });
+        const next = start + limit < skus.length ? String(start + limit) : undefined;
+        return json(200, { items: page, pageSize: limit, total: skus.length, ...(next ? { nextCursor: next } : {}) });
+      }
+
       const loc = /^\/inventory\/locations\/([^/]+)$/.exec(path);
       if (method === 'PUT' && loc) {
         const locationId = decodeURIComponent(loc[1]);

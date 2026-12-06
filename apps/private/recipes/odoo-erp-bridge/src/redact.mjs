@@ -53,10 +53,15 @@ export function createRedactor(secrets = []) {
     return out;
   }
 
-  /** A fresh error carrying only a redacted message: no `cause`, no upstream stack or body. */
+  /**
+   * A fresh error with a stable local diagnostic: no `cause`, no upstream stack or body. A BridgeError's
+   * own (locally authored) message is kept, redacted. Anything else is reduced to its class name, because
+   * foreign messages can quote request bodies or upstream record data.
+   */
   function error(err, fallbackCode = 'upstream_error') {
     if (err instanceof BridgeError) return new BridgeError(err.code, text(err.message.slice(err.code.length + 2)));
-    return new BridgeError(fallbackCode, text(err?.message ?? String(err)).slice(0, 300));
+    const name = typeof err?.name === 'string' && /^[A-Za-z]{1,40}$/.test(err.name) ? err.name : 'Error';
+    return new BridgeError(fallbackCode, `unexpected ${name}`);
   }
 
   return { text, value, error, MASK };

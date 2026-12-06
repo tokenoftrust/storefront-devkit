@@ -58,6 +58,37 @@ test('error() returns a fresh error with no cause, no upstream body and a redact
   assert.ok(!again.message.includes('TOPSECRET123'));
 });
 
+const PROSE = 'Jane Q. Contact <jane.contact@example.invalid> +1 555 0100, 1 Canary Lane';
+
+for (const protocol of ['json2', 'jsonrpc']) {
+  test(`[${protocol}] upstream free text (a quoted contact) never appears on any exposed error surface`, async () => {
+    const h = makeHarness({ protocol, odooOptions: { upstreamProse: PROSE } });
+    const surfaces = [];
+    const capture = (e) => surfaces.push(`${e.code}|${e.message}|${e.stack}|${JSON.stringify(e)}|${String(e.cause)}`);
+    h.odoo.failNext('stock.quant', 'search_read', 'before-commit');
+    await h.app.syncStock().catch(capture);
+    h.odoo.failNext('sale.order', 'create', 'before-commit');
+    await h.app.bridge.handleEvent(fixture('order.created')).catch(capture);
+    // Wrong credentials make Odoo reply with its own prose too.
+    const bad = makeHarness({ protocol, odooOptions: { upstreamProse: PROSE }, config: { odooCredentials: protocol === 'json2' ? { apiKey: 'WRONG_KEY_zzzzzz' } : { db: 'example_db', uid: 7431, password: 'WRONG_PASSWORD_zzzz' } } });
+    await bad.app.bridge.handleEvent(fixture('order.created')).catch(capture);
+    h.odoo.failNext('sale.order', 'create', 'before-commit');
+    const res = await h.deliver({ ...fixture('order.created'), id: 'evt_prose', data: { ...fixture('order.created').data, id: 'ord_prose' } });
+    surfaces.push(await res.text());
+    assert.equal(surfaces.length, 4);
+    for (const s of surfaces) {
+      for (const part of ['Jane', 'jane.contact', 'example.invalid', '555 0100', 'Canary Lane']) assert.ok(!s.includes(part), `${part} leaked`);
+    }
+    assert.ok(surfaces.slice(0, 3).every((s) => /^odoo_/.test(s)), 'diagnostics are stable local codes');
+  });
+}
+
+test('redactor.error never carries foreign messages: only the class name survives', () => {
+  const out = createRedactor([]).error(Object.assign(new TypeError('quoted: jane.contact@example.invalid'), { cause: new Error('x') }), 'upstream_error');
+  assert.equal(out.code, 'upstream_error');
+  assert.equal(out.message, 'upstream_error: unexpected TypeError');
+});
+
 test('collectSecrets gathers Odoo credentials and every Storefront private-key field', () => {
   const secrets = collectSecrets({ odooCredentials: CREDENTIALS.jsonrpc, storefrontClientAuth: { privateKey: { d: 'D_VALUE_1234', p: 'P_VALUE_1234', kty: 'RSA' }, clientSecret: 'CLIENT_SECRET_1' } });
   for (const s of ['EXAMPLE_ODOO_PASSWORD_7c1e', 'example_db', '7431', 'D_VALUE_1234', 'P_VALUE_1234', 'CLIENT_SECRET_1']) assert.ok(secrets.includes(s), s);
