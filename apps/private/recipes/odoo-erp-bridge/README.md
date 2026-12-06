@@ -17,7 +17,7 @@
 5. **Odoo is non-fulfilling.** Shipment status flows Storefront → Odoo only, from `order.partially_fulfilled` / `order.fulfilled`, recorded in `x_tot_fulfillment_status` and never rolled back by a late partial.
 6. **Bidirectional quarantine safety.**
    - **Outbound:** an `order.refunded` with `returnDisposition: "quarantined"` is received into a **configured** non-fulfillable bin. With no quarantine configured it fails closed before any Odoo call. Restocked, damaged and plain refunds never write Odoo stock. The `stock.move` fields follow the pinned Odoo version (Odoo 18 requires `name`; Odoo 19 dropped it and rejects unknown fields). `button_validate` can answer with a wizard before anything is done, so the webhook is acknowledged only after Odoo itself reports the picking `done` in a quarantine bin; otherwise it fails and the redelivery finishes the **same** picking.
-   - **Inbound:** sellable stock is read from the mapped locations only. Quarantine bins and any `nonFulfillableOdooLocationIds` are excluded in the Odoo domain **and** re-checked client side. Each mapped Storefront location must be active and fulfillable, and the quarantine location must be non-fulfillable. Odoo deletes a quant when it reaches zero, so a SKU that moved wholly to quarantine or sold out vanishes from the read: after a complete read, every pair Storefront still shows above zero at a mapped location and that is absent from the sellable set is reconciled to zero (`zeroed` in the result). Quarantine quantities are never imported.
+   - **Inbound:** sellable stock is read from the mapped locations only. Quarantine bins and any `nonFulfillableOdooLocationIds` are excluded in the Odoo domain **and** re-checked client side. Each mapped Storefront location must be active and fulfillable, and the quarantine location must be non-fulfillable. Odoo deletes a quant when it reaches zero, so a SKU that moved wholly to quarantine or sold out vanishes from the read: after a complete read, a pair that Storefront still shows above zero, that is absent from the sellable set **and that this install itself published earlier** is reconciled to zero (`zeroed` in the result). Ownership comes from the injected `publishedStock` ledger, because a Storefront mirror row carries no source: a SKU another system stocks at the same location, or one this bridge never published, is never zeroed. A lost ledger fails safe (nothing is zeroed until the next sync republishes the pairs). Quarantine quantities are never imported.
 7. **Credential redaction and stable diagnostics.** Every error that leaves the bridge is rebuilt (no `cause`, no upstream body). Odoo prose is never copied into it, because Odoo can quote record data (names, contacts) in errors: the message is a local code plus an HTTP or RPC status. The Odoo API key, database, uid and password, the Storefront private key and the JSON-RPC `execute_kw` argument list are masked even when Odoo echoes the request back.
 
 ---
@@ -46,6 +46,7 @@ createOdooErpBridgeApp({
   tenant, appInstallId,                         // mandatory, bound into WebhookReceiver
   webhookEndpoint, authorizationMetadata,       // AuthorizationMetadata for RFC 9421 key lookup
   seenEvents,                                   // durable replay store (durable: true), see below
+  publishedStock,                               // durable ownership ledger { durable, list(loc), add(loc, skus) }
   odooBaseUrl: 'https://odoo.example.com',
   odooProtocol: 'json2',                        // or 'jsonrpc' (pinned)
   odooCredentials: { apiKey },                  // jsonrpc: { db, uid, password }
@@ -59,7 +60,7 @@ createOdooErpBridgeApp({
 });
 ```
 
-Nothing reads `process.env`; every value is passed in, so two tenants in one process share nothing. `MemorySeenEventStore` is refused unless `testMode: true`: use a store marked `durable: true` (Redis, a database) so a restart cannot replay events.
+Nothing reads `process.env`; every value is passed in, so two tenants in one process share nothing. `MemorySeenEventStore` and `MemoryPublishedStockStore` are refused unless `testMode: true`: use stores marked `durable: true` (Redis, a database) so a restart cannot replay events or forget which stock pairs this install owns.
 
 Call `bridge.declareQuarantineLocation()` once to create the non-fulfillable Storefront location that mirrors the Odoo bin, then run `syncStock()` on a schedule.
 

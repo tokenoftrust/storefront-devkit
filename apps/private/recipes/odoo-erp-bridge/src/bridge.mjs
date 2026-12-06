@@ -268,13 +268,17 @@ export function createOdooBridge(rawConfig) {
     const sellable = new Set(items.map((it) => JSON.stringify([it.sku, it.locationId])));
     const stale = [];
     for (const locationId of new Set(config.stockLocationMap.values())) {
+      // Only pairs THIS install published are ours to zero; the mirror carries no source, so a SKU
+      // another system stocks here (or one never published by this bridge) is left untouched.
+      const owned = new Set(await config.publishedStock.list(locationId));
+      if (owned.size === 0) continue;
       let cursor;
       for (let page = 0; page < 1000; page += 1) {
         const res = await storefront('GET', '/inventory', { query: { locationId, limit: 100, ...(cursor ? { cursor } : {}) } });
         if (!res.ok) throw new BridgeError('storefront_levels_unavailable', `status ${res.status}`);
         for (const row of res.body?.items ?? []) {
           const balance = row.mirror?.locationId === locationId ? row.mirror.balance : 0;
-          if (Number.isSafeInteger(balance) && balance > 0 && typeof row.sku === 'string' && !sellable.has(JSON.stringify([row.sku, locationId]))) {
+          if (Number.isSafeInteger(balance) && balance > 0 && typeof row.sku === 'string' && owned.has(row.sku) && !sellable.has(JSON.stringify([row.sku, locationId]))) {
             stale.push({ sku: row.sku, locationId, onHand: 0 });
           }
         }
@@ -321,6 +325,7 @@ export function createOdooBridge(rawConfig) {
       const { excludedRows } = read;
       const stale = await vanishedPairs(read.items);
       const items = [...read.items, ...stale];
+      const fromOdoo = new Set(read.items.map((it) => JSON.stringify([it.sku, it.locationId])));
       const observedAt = config.now().toISOString();
       const skipped = [];
       let sent = 0;
@@ -331,6 +336,14 @@ export function createOdooBridge(rawConfig) {
           const res = await storefront('PUT', '/inventory/levels', { body: { items: batch }, idempotencyKey: key });
           if (res.ok) {
             sent += batch.length;
+            // Record ownership only for pairs read from Odoo (never for a reconcile-to-zero row), and only
+            // after Storefront accepted them.
+            const byLocation = new Map();
+            for (const it of batch) {
+              if (!fromOdoo.has(JSON.stringify([it.sku, it.locationId]))) continue;
+              byLocation.set(it.locationId, [...(byLocation.get(it.locationId) ?? []), it.sku]);
+            }
+            for (const [locationId, skus] of byLocation) await config.publishedStock.add(locationId, skus);
             break;
           }
           // One catalog-unknown SKU refuses the whole atomic batch and names its index: drop it, retry.

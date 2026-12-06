@@ -21,6 +21,7 @@ export { assertSafeOdooBaseUrl, isPrivateAddress, isPrivateIPv4, isPrivateIPv6 }
 export { createRedactor } from './src/redact.mjs';
 export { createOdooClient, isUniqueViolation } from './src/odoo-client.mjs';
 export { externalRef } from './src/dto.mjs';
+export { MemoryPublishedStockStore } from './src/published-stock.mjs';
 
 /**
  * Builds the bridge and its webhook entry point. `config.tenant` and `config.appInstallId` are

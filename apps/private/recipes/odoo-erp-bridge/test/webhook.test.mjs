@@ -84,7 +84,7 @@ test('unrelated event types are acknowledged and ignored', async () => {
 
 test('seenEvents: MemorySeenEventStore and non-durable stores are refused outside testMode', () => {
   const h = makeHarness();
-  const base = { ...h.base, testMode: undefined };
+  const base = { ...h.base, testMode: undefined, publishedStock: { list: async () => [], add: async () => {}, durable: true } };
   assert.throws(() => createOdooErpBridgeApp({ ...base, seenEvents: new MemorySeenEventStore() }), (e) => e.code === 'config_invalid' && /durable/.test(e.message));
   const unmarked = { claim: async () => true, release: async () => {} };
   assert.throws(() => createOdooErpBridgeApp({ ...base, seenEvents: unmarked }), (e) => e.code === 'config_invalid');

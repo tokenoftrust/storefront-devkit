@@ -2,6 +2,7 @@
 // value is passed in, so two tenants in one process can never see each other's secrets.
 // Failure is always fail-closed at construction, and a message names the field, never its value.
 import { MemorySeenEventStore } from '../vendor/connector-kit/index.js';
+import { MemoryPublishedStockStore, isPublishedStockStore } from './published-stock.mjs';
 import { BridgeError } from './errors.mjs';
 import { collectSecrets, createRedactor } from './redact.mjs';
 import { assertSafeOdooBaseUrl } from './ssrf.mjs';
@@ -83,6 +84,12 @@ export function resolveConfig(input = {}) {
     throw fail('seenEvents', 'must be a durable store (durable: true); MemorySeenEventStore is refused outside testMode');
   }
 
+  const publishedStock = input.publishedStock;
+  if (!isPublishedStockStore(publishedStock)) throw fail('publishedStock', 'required (ownership ledger of pairs this install published)');
+  if (input.testMode !== true && (publishedStock instanceof MemoryPublishedStockStore || publishedStock.durable !== true)) {
+    throw fail('publishedStock', 'must be a durable store (durable: true); MemoryPublishedStockStore is refused outside testMode');
+  }
+
   const odooProtocol = input.odooProtocol;
   if (odooProtocol !== 'json2' && odooProtocol !== 'jsonrpc') throw fail('odooProtocol', 'must be pinned to "json2" or "jsonrpc"');
   const odooBaseUrl = assertSafeOdooBaseUrl(input.odooBaseUrl, { allowedPorts: input.allowedPorts });
@@ -116,6 +123,7 @@ export function resolveConfig(input = {}) {
     webhookEndpoint: input.webhookEndpoint,
     authorizationMetadata: input.authorizationMetadata,
     seenEvents: store,
+    publishedStock,
     testMode: input.testMode === true,
     odooBaseUrl,
     odooProtocol,

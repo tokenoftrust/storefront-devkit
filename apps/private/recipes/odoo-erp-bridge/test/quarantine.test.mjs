@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { assertClosedPicking, buildQuarantinePickingVals, externalRef } from '../src/dto.mjs';
+import { MemoryPublishedStockStore } from '../index.mjs';
 import { fixture, makeHarness } from './support/harness.mjs';
 
 const seedStock = (h) => {
@@ -124,8 +125,49 @@ test('INBOUND: a SKU that sold out entirely (no Odoo quant left) is zeroed, and 
   assert.equal((await h.app.syncStock()).zeroed, 0, 'already zero, nothing to reconcile');
 });
 
+test('INBOUND: only pairs THIS install published are zeroed; a Storefront-only or other-source SKU is preserved', async () => {
+  const h = makeHarness();
+  // Stocked at the same mapped location by something else; this bridge never observed or published it.
+  h.storefront.seedSku('STOREFRONT-ONLY-SKU');
+  h.storefront.ledger.set('STOREFRONT-ONLY-SKU:wh-main', 7);
+  h.odoo.seedQuant(h.kit, 11, 2);
+  const first = await h.app.syncStock(); // first sync, unrelated Odoo quant, empty ownership ledger
+  assert.equal(first.zeroed, 0, 'nothing proved previously published, nothing to zero');
+  assert.equal(h.storefront.ledger.get('STOREFRONT-ONLY-SKU:wh-main'), 7);
+  // The bridge's own pair vanishes (moved wholly to quarantine): it IS zeroed, the foreign SKU still is not.
+  h.odoo.store['stock.quant'].length = 0;
+  h.odoo.seedQuant(h.kit, 12, 2);
+  const second = await h.app.syncStock();
+  assert.equal(second.zeroed, 1);
+  assert.equal(h.storefront.ledger.get('VAPE-KIT-STARTER:wh-main'), 0);
+  assert.equal(h.storefront.ledger.get('STOREFRONT-ONLY-SKU:wh-main'), 7, 'other sources are never zeroed');
+  assert.equal(JSON.parse(h.storefront.levelWrites().at(-1).rawBody).items.some((it) => it.sku === 'STOREFRONT-ONLY-SKU'), false);
+});
+
+test('INBOUND: a fresh (lost) ownership ledger fails safe: nothing is zeroed until pairs are republished', async () => {
+  const h = makeHarness();
+  h.odoo.seedQuant(h.kit, 11, 2);
+  await h.app.syncStock();
+  h.odoo.store['stock.quant'].length = 0;
+  const fresh = makeHarness();
+  fresh.storefront.ledger.set('VAPE-KIT-STARTER:wh-main', 2);
+  assert.equal((await fresh.app.syncStock()).zeroed, 0);
+  assert.equal(fresh.storefront.ledger.get('VAPE-KIT-STARTER:wh-main'), 2);
+});
+
+test('publishedStock: required, and a memory or non-durable ledger is refused outside testMode', async () => {
+  const { createOdooErpBridgeApp, MemoryPublishedStockStore } = await import('../index.mjs');
+  const h = makeHarness();
+  const base = { ...h.base, testMode: undefined, seenEvents: { claim: async () => true, release: async () => {}, durable: true } };
+  assert.throws(() => createOdooErpBridgeApp({ ...base, publishedStock: undefined }), (e) => e.code === 'config_invalid' && e.message.includes('publishedStock'));
+  assert.throws(() => createOdooErpBridgeApp({ ...base, publishedStock: new MemoryPublishedStockStore() }), (e) => e.code === 'config_invalid' && /durable/.test(e.message));
+  assert.ok(createOdooErpBridgeApp({ ...base, publishedStock: { list: async () => [], add: async () => {}, durable: true } }).bridge);
+});
+
 test('INBOUND: an unreadable Storefront balance read fails the sync before any write', async () => {
-  const h = makeHarness({ config: { storefront: { baseUrl: 'https://storefront.example.com', auth: { getAccessToken: async () => 't' }, sleep: async () => {}, fetchImpl: async (u, i) => (new URL(u).pathname.endsWith('/inventory') ? new Response('{}', { status: 503 }) : makeHarness().storefront.fetchImpl(u, i)) } } });
+  const owned = new MemoryPublishedStockStore();
+  await owned.add('wh-main', ['VAPE-KIT-STARTER']); // a pair this install published earlier, so the balance read is needed
+  const h = makeHarness({ config: { publishedStock: owned, storefront: { baseUrl: 'https://storefront.example.com', auth: { getAccessToken: async () => 't' }, sleep: async () => {}, fetchImpl: async (u, i) => (new URL(u).pathname.endsWith('/inventory') ? new Response('{}', { status: 503 }) : makeHarness().storefront.fetchImpl(u, i)) } } });
   await assert.rejects(h.app.syncStock());
   assert.equal(h.storefront.levelWrites().length, 0);
 });
