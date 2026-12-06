@@ -325,11 +325,19 @@ export function createOdooBridge(rawConfig) {
      * locations are excluded before any quantity is summed.
      */
     async syncStock() {
+      // An absolute level write is only safe for a pair Odoo exclusively owns: Odoo deletes a quant at zero, so
+      // a pair we cannot later reconcile must never be published at all (it would keep a stale positive
+      // balance). With no declaration there is nothing to write; orders keep flowing.
+      if (config.exclusiveStock.size === 0) {
+        return { sent: 0, skipped: [], excludedRows: 0, zeroed: 0, unmanaged: 0, reason: 'no_exclusive_stock_declared' };
+      }
       await assertStorefrontLocations();
       const read = await readSellableQuantities();
       const { excludedRows } = read;
-      const stale = await vanishedPairs(read.items);
-      const items = [...read.items, ...stale];
+      const managed = read.items.filter((it) => isExclusive(it.sku, it.locationId));
+      const unmanaged = read.items.length - managed.length;
+      const stale = await vanishedPairs(managed);
+      const items = [...managed, ...stale];
       const observedAt = config.now().toISOString();
       const skipped = [];
       let sent = 0;
@@ -351,7 +359,7 @@ export function createOdooBridge(rawConfig) {
           throw new BridgeError('storefront_levels_refused', `status ${res.status} ${res.body.code ?? ''}`.trim());
         }
       }
-      return { sent, skipped, excludedRows, zeroed: stale.length };
+      return { sent, skipped, excludedRows, zeroed: stale.length, unmanaged };
     },
   };
 }

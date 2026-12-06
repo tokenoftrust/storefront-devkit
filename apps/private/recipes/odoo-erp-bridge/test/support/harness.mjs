@@ -45,6 +45,9 @@ export function makeHarness({ protocol = 'json2', config = {}, odooOptions = {},
     partnerStrategy: { kind: 'configured-pseudonym', partnerId: 42 },
     storefront: { baseUrl: SF_BASE, auth: { getAccessToken: async () => 'EXAMPLE_TOKEN' }, fetchImpl: storefront.fetchImpl, sleep: async () => {} },
     stockLocationMap: { 11: 'wh-main' },
+    // Stock sync is a no-op without a declaration; most tests exercise it, so declare the location by default
+    // (a test passes `exclusiveStock: undefined` to run the undeclared default).
+    exclusiveStock: [{ locationId: 'wh-main', skus: '*' }],
     ...(quarantine
       ? { quarantine: { odooBinIds: [12], receiveBinId: 12, pickingTypeId: 3, sourceLocationId: 5, storefrontLocationId: 'odoo-quarantine', resolveReturnLines: async () => [{ sku: 'PODS-MENTHOL-4PK', quantity: 1 }] } }
       : {}),

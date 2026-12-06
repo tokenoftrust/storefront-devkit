@@ -44,6 +44,7 @@ export async function runSelfTest() {
       partnerStrategy: { kind: 'configured-pseudonym', partnerId: 42 },
       storefront: { baseUrl: SF_BASE, auth: { getAccessToken: async () => 'EXAMPLE_TOKEN' }, fetchImpl: storefront.fetchImpl, sleep: async () => {} },
       stockLocationMap: { 11: 'wh-main' },
+      exclusiveStock: [{ locationId: 'wh-main', skus: '*' }],
       quarantine: { odooBinIds: [12], receiveBinId: 12, pickingTypeId: 3, sourceLocationId: 5, storefrontLocationId: 'odoo-quarantine', resolveReturnLines: async () => [{ sku: 'PODS-MENTHOL-4PK', quantity: 1 }] },
     });
 

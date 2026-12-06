@@ -155,41 +155,52 @@ test('INBOUND: a SKU that sold out entirely (no Odoo quant left) is zeroed when 
   assert.equal((await h.app.syncStock()).zeroed, 0, 'already zero, nothing to reconcile');
 });
 
-test('INBOUND: with NO exclusivity declaration (the default) nothing is ever zeroed by inference', async () => {
-  const h = makeHarness();
+test('INBOUND: with NO exclusivity declaration (the default) stock sync writes and reads nothing, and the order path still works', async () => {
+  const h = makeHarness({ config: { exclusiveStock: undefined } });
   h.odoo.seedQuant(h.pod, 11, 5);
-  await h.app.syncStock();
+  const first = await h.app.syncStock();
+  assert.equal(first.sent, 0);
+  assert.equal(first.reason, 'no_exclusive_stock_declared');
   moveToQuarantine(h, h.pod, 5);
-  const result = await h.app.syncStock();
-  assert.equal(result.zeroed, 0);
-  assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 5, 'a vanished pair keeps its last published quantity until declared');
-  assert.equal(h.storefront.requests.filter((r) => r.method === 'GET' && r.path === '/inventory').length, 0, 'no balance read is even attempted');
+  assert.equal((await h.app.syncStock()).sent, 0);
+  assert.equal(h.storefront.ledger.has('PODS-MENTHOL-4PK:wh-main'), false, 'a pair that cannot be reconciled is never published, so it cannot go stale');
+  assert.equal(h.storefront.levelWrites().length, 0);
+  assert.equal(h.storefront.requests.filter((r) => r.path === '/inventory').length, 0, 'no balance read is even attempted');
+  assert.equal(h.odoo.requests.length, 0, 'no Odoo stock read either');
+  const created = await h.deliver(fixture('order.created'));
+  assert.equal(created.status, 202, 'the order path is unaffected');
 });
 
-test('INBOUND: a Storefront-only SKU at a mapped location is preserved, even when its location has a declaration for other SKUs', async () => {
+test('INBOUND: mixed declared and undeclared pairs: only the declared pair is published, then zeroed; the undeclared pair is never touched', async () => {
   const h = makeHarness({ config: { exclusiveStock: [{ locationId: 'wh-main', skus: ['VAPE-KIT-STARTER'] }] } });
   h.storefront.seedSku('STOREFRONT-ONLY-SKU');
   h.storefront.ledger.set('STOREFRONT-ONLY-SKU:wh-main', 7); // another source's stock
   h.odoo.seedQuant(h.kit, 11, 2);
-  assert.equal((await h.app.syncStock()).zeroed, 0);
+  h.odoo.seedQuant(h.pod, 11, 5); // undeclared: Odoo has stock, but is not declared the exclusive writer
+  const first = await h.app.syncStock();
+  assert.equal(first.sent, 1);
+  assert.equal(first.unmanaged, 1);
+  assert.equal(h.storefront.ledger.get('VAPE-KIT-STARTER:wh-main'), 2, 'declared pair accepts its positive balance');
+  assert.equal(h.storefront.ledger.has('PODS-MENTHOL-4PK:wh-main'), false, 'undeclared positive balance is never published');
   moveToQuarantine(h, h.kit, 2);
   const second = await h.app.syncStock();
-  assert.equal(second.zeroed, 1, 'only the declared pair');
+  assert.equal(second.zeroed, 1, 'and its later zero');
   assert.equal(h.storefront.ledger.get('VAPE-KIT-STARTER:wh-main'), 0);
   assert.equal(h.storefront.ledger.get('STOREFRONT-ONLY-SKU:wh-main'), 7, 'an undeclared pair is never zeroed');
-  assert.equal(JSON.parse(h.storefront.levelWrites().at(-1).rawBody).items.some((it) => it.sku === 'STOREFRONT-ONLY-SKU'), false);
+  for (const w of h.storefront.levelWrites()) {
+    assert.deepEqual(JSON.parse(w.rawBody).items.map((it) => it.sku), ['VAPE-KIT-STARTER']);
+  }
 });
 
-test('INBOUND: a SAME-QUANTITY foreign write on an undeclared pair is never mistaken for ours (the mirror cannot tell writers apart)', async () => {
-  const { h, mode } = harnessWithFlakyStorefront({ exclusiveStock: [{ locationId: 'wh-main', skus: ['VAPE-KIT-STARTER'] }] });
+test('INBOUND: a SAME-QUANTITY foreign write on an undeclared pair is never overwritten or zeroed (the mirror cannot tell writers apart)', async () => {
+  const h = makeHarness({ config: { exclusiveStock: [{ locationId: 'wh-main', skus: ['VAPE-KIT-STARTER'] }] } });
   h.odoo.seedQuant(h.pod, 11, 5);
-  mode.putStatus = 503; // our first PUT never reaches Storefront
-  await assert.rejects(h.app.syncStock());
-  mode.putStatus = 0;
+  await h.app.syncStock();
   h.storefront.foreignWrite('PODS-MENTHOL-4PK', 'wh-main', 5, '2030-01-01T00:00:00.000Z'); // another writer, same quantity, newer
   moveToQuarantine(h, h.pod, 5);
   assert.equal((await h.app.syncStock()).zeroed, 0);
   assert.equal(h.storefront.ledger.get('PODS-MENTHOL-4PK:wh-main'), 5);
+  assert.equal(h.storefront.levelWrites().length, 0, 'nothing was ever written for the undeclared pair');
 });
 
 test('INBOUND: a COMMITTED publication whose reply was lost is still zeroed once it vanishes (declared exclusive)', async () => {
