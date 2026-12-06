@@ -1,0 +1,9 @@
+{
+  "id": "template-regulated-nicotine-pouch",
+  "kind": "template",
+  "title": "Regulated nicotine pouch store",
+  "description": "A compliant, age-restricted oral nicotine pouch store wired to the platform's nicotine-pouch-us rule pack: 21+ age gate, FDA nicotine warning, adult signature, state eligibility and purchase limits, excise display, and pointer-only catalog_link starter products. Legal wording and regulatory facts are platform-owned; this template only declares the profile and passes small parameters.",
+  "tags": ["starter", "commerce", "regulated", "nicotine", "nicotine-pouch", "compliance"],
+  "contract": "block-palette@3",
+  "siteType": "commerce"
+}

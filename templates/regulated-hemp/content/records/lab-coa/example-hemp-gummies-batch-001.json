@@ -1,0 +1,25 @@
+{
+  "type": "lab-coa",
+  "handle": "example-hemp-gummies-batch-001",
+  "title": "Example Hemp Gummies — batch EX-G-001",
+  "status": "active",
+  "visibility": "public",
+  "published": true,
+  "data": {
+    "batch_lot": "EX-G-001",
+    "lab": { "name": "Example Analytical Lab", "accreditation": "ISO/IEC 17025" },
+    "test_date": "2026-11-15",
+    "overall_status": "pass",
+    "potency": [
+      { "analyte": "Total THC", "value": 0.2, "unit": "mg/serving" },
+      { "analyte": "CBD", "value": 10, "unit": "mg/serving" }
+    ],
+    "contaminants": [
+      { "category": "heavy_metals", "status": "pass" },
+      { "category": "pesticides", "status": "not_detected" },
+      { "category": "microbials", "status": "pass" },
+      { "category": "mycotoxins", "status": "below_loq" }
+    ],
+    "document_ref": "https://coa.example-lab.com/reports/EX-G-001.pdf"
+  }
+}

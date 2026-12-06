@@ -1,0 +1,40 @@
+{
+  "id": "prod_example-mint-pouch",
+  "source": { "platform": "manual", "source_id": "example-mint-pouch" },
+  "handle": "example-mint-pouch",
+  "title": "Example Mint Pouch",
+  "description_html": "<p>Starter fixture. Replace with your own product copy.</p>",
+  "description_text": "Starter fixture. Replace with your own product copy.",
+  "vendor": "Example Pouch Co",
+  "product_type": "Nicotine pouch",
+  "tags": ["mint", "pouches"],
+  "status": "active",
+  "seo": { "title": "Example Mint Pouch", "description": "Starter fixture nicotine pouch." },
+  "options": [],
+  "images": [],
+  "variants": [
+    {
+      "id": "var_example-mint-pouch",
+      "source": { "platform": "manual", "source_id": "var_example-mint-pouch" },
+      "sku": "EXAMPLE-MINT-POUCH",
+      "title": "Default",
+      "price": 5.5,
+      "currency": "USD",
+      "option_values": {},
+      "position": 1,
+      "catalog_link": {
+        "item_id": "REPLACE-WITH-ACCEPTED-CATALOG-ITEM-ID",
+        "accepted_revision_id": "REPLACE-WITH-ACCEPTED-REVISION-ID",
+        "market": "US",
+        "accepted_at": "2026-12-06T00:00:00Z"
+      }
+    }
+  ],
+  "price_range": { "min": 5.5, "max": 5.5, "currency": "USD" },
+  "collections": [],
+  "metafields": [],
+  "created_at": "2026-12-06T00:00:00.000Z",
+  "updated_at": "2026-12-06T00:00:00.000Z",
+  "migrated_at": "2026-12-06T00:00:00.000Z",
+  "source_checksum": "template"
+}

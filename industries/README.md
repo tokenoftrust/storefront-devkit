@@ -36,7 +36,9 @@ why a compliant, always-on storefront matters.
 - **Compliance profile:** 21+ age verification, **FDA nicotine warning**, **PACT Act** notice,
   state eligibility (no-ship states), adult signature on delivery, **vapor excise tax**.
 - **Start from:** [`../templates/regulated-vape`](../templates/regulated-vape/) ·
-  snippet [`vape-nicotine.json`](../snippets/compliance/vape-nicotine.json)
+  snippet [`vape-nicotine.json`](../snippets/compliance/vape-nicotine.json) · oral nicotine
+  pouches: [`../templates/regulated-nicotine-pouch`](../templates/regulated-nicotine-pouch/)
+  (`nicotine-pouch-us`)
 - **Backed by Token of Trust:** [Age Verification](https://tokenoftrust.com/product/),
   [PACT Act Compliance](https://tokenoftrust.com/product/), and
   [Excise Tax](https://tokenoftrust.com/product/).
@@ -59,8 +61,9 @@ why a compliant, always-on storefront matters.
 
 - **Compliance profile:** age gate (18+/21+ per state), state eligibility, product notices,
   applicable excise/sales tax.
-- **Start from:** `regulated-vape` template, re-pointed ·
-  snippet [`hemp-cbd.json`](../snippets/compliance/hemp-cbd.json)
+- **Start from:** [`../templates/regulated-hemp`](../templates/regulated-hemp/)
+  (`hemp-cannabinoids-us`) · snippet [`hemp-cbd.json`](../snippets/compliance/hemp-cbd.json) ·
+  batch proof via the [Lab COA dossier recipe](../recipes/lab-coa-dossier/)
 - **Backed by Token of Trust:** [Age Verification](https://tokenoftrust.com/product/) and
   [Data Verification](https://tokenoftrust.com/product/).
 - Keywords: *CBD age gate, hemp ecommerce state restrictions, compliant CBD checkout.*

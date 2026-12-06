@@ -1,0 +1,26 @@
+{
+  "$schema": "../../schemas/theme.schema.json",
+  "color": {
+    "bg": "#F6F4EC",
+    "surface": "#FFFFFF",
+    "surface-2": "#ECE8DA",
+    "text": "#1B2A1F",
+    "muted": "#5E6B60",
+    "primary": "#2F6B3F",
+    "primary-contrast": "#FFFFFF",
+    "accent": "#B5832A",
+    "border": "#D9D3BF",
+    "success": "#2F6B3F",
+    "sale": "#A33A2B"
+  },
+  "type": {
+    "display": { "family": "Fraunces", "weights": [600, 700] },
+    "body": { "family": "Inter", "weights": [400, 500] },
+    "mono": { "family": "Space Mono", "weights": [400] },
+    "scale": 1.2,
+    "tracking": "-0.005em"
+  },
+  "space": { "base": 4, "containerMaxWidth": "1200px", "sectionRhythm": "clamp(3rem, 7vw, 6rem)" },
+  "shape": { "radius": { "sm": "4px", "md": "8px", "lg": "14px", "full": "999px" } },
+  "brand": { "logoLight": "/brand/logo.svg", "favicon": "/favicon.svg", "motion": "reduced" }
+}

@@ -1,0 +1,39 @@
+{
+  "announcement": { "text": "21+ only. Batch lab reports (COAs) on every product page.", "variant": "static", "tone": "primary" },
+  "nav": [
+    {
+      "label": "Shop",
+      "href": "/collections",
+      "columns": [
+        { "title": "Tinctures & oils", "links": [
+          { "label": "Tinctures", "href": "/collections/tinctures" }
+        ]},
+        { "title": "Edibles", "links": [
+          { "label": "Gummies", "href": "/collections/gummies" }
+        ]}
+      ]
+    },
+    { "label": "Lab reports", "href": "/pages/lab-reports" },
+    { "label": "Deals", "href": "/collections/sale", "flag": true }
+  ],
+  "headerCtas": [
+    { "label": "Account", "href": "/account", "variant": "ghost" }
+  ],
+  "footer": {
+    "tagline": "Products intended for adults of legal age only.",
+    "columns": [
+      { "title": "Shop", "links": [
+        { "label": "All products", "href": "/collections" },
+        { "label": "Tinctures", "href": "/collections/tinctures" },
+        { "label": "Gummies", "href": "/collections/gummies" }
+      ]},
+      { "title": "Help", "links": [
+        { "label": "Shipping", "href": "/pages/shipping" },
+        { "label": "Age verification", "href": "/pages/age-verification" },
+        { "label": "Contact", "href": "/contact" }
+      ]}
+    ],
+    "newsletter": { "title": "New batches & offers", "placeholder": "Email address", "ageAttestation": true },
+    "social": []
+  }
+}

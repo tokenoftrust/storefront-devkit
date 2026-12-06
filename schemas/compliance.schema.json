@@ -6,7 +6,7 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "ruleProfile": { "type": "string", "enum": ["vape-nicotine-us"], "description": "The reviewed rule profile checkout enforcement evaluates (e.g. state no-ship and flavored-ENDS rules). A regulated store with no profile fails checkout closed." },
+    "ruleProfile": { "type": "string", "enum": ["vape-nicotine-us", "hemp-cannabinoids-us", "nicotine-pouch-us", "supplements-us"], "description": "The reviewed rule profile checkout enforcement evaluates (e.g. state no-ship and flavored-ENDS rules). A regulated store with no profile fails checkout closed." },
     "minAge": { "type": "integer", "description": "Minimum purchase age (e.g. 21). Presence signals the tenant is age/identity regulated and shows the age gate. Go-live check `age_gate` requires 18+ for a regulated store; `excise` requires 21+ when nicotineWarning is set." },
     "nicotineWarning": { "type": "boolean", "description": "Show the FDA-mandated nicotine warning band at the top of every page (wording fixed by law). Also marks the store regulated and turns on excise-tax collection, which shows the fixed 'Applicable excise tax is calculated at checkout.' footer line on a store with a catalog (siteType commerce, the default)." },
     "pactAct": { "type": "boolean", "description": "Show the PACT Act notice (ENDS/vapor) as a footer band on every page. Federal wording fixed by the platform. Satisfies the go-live `jurisdiction` check, as shippingRestriction does — a regulated store needs one of the two." },

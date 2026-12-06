@@ -1,0 +1,25 @@
+{
+  "$schema": "../../../schemas/tot-config.schema.json",
+  "tenant": "acme-pouch.example",
+  "scope": "acme-pouch.example",
+  "mappings": [
+    { "workspace": "theme.json", "repo": "tenants/acme-pouch.example/theme.json", "kind": "file" },
+    { "workspace": "capabilities.json", "repo": "tenants/acme-pouch.example/capabilities.json", "kind": "file" },
+    { "workspace": "scripts.json", "repo": "tenants/acme-pouch.example/scripts.json", "kind": "file" },
+    { "workspace": "content/", "repo": "tenants/acme-pouch.example/content/", "kind": "tree" },
+    { "workspace": "public/", "repo": "tenants/acme-pouch.example/public/", "kind": "tree" }
+  ],
+  "siteType": "commerce",
+  "compliance": {
+    "ruleProfile": "nicotine-pouch-us",
+    "minAge": 21,
+    "nicotineWarning": true,
+    "adultSignature": true,
+    "shippingRestriction": "Adult signature (21+) required on delivery. Shipping restrictions apply by state.",
+    "stateEligibility": { "restrictedStates": ["NY", "UT", "VT"] },
+    "purchaseLimit": { "text": "20 cans per order", "reason": "per state law" },
+    "exciseTax": {
+      "note": "Applicable state tobacco excise taxes are calculated at checkout."
+    }
+  }
+}

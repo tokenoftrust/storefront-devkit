@@ -1,0 +1,9 @@
+{
+  "id": "template-regulated-hemp",
+  "kind": "template",
+  "title": "Regulated hemp / CBD store",
+  "description": "A compliant, age-restricted hemp and CBD store wired to the platform's hemp-cannabinoids-us rule pack: age gate, state eligibility, purchase limits, and pointer-only catalog_link starter products with a Lab COA dossier hook. Legal wording and regulatory facts are platform-owned; this template only declares the profile and passes small parameters.",
+  "tags": ["starter", "commerce", "regulated", "hemp", "cbd", "compliance", "lab-coa"],
+  "contract": "block-palette@3",
+  "siteType": "commerce"
+}

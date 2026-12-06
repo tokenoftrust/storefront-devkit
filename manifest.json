@@ -40,6 +40,8 @@
     { "id": "template-commerce-minimal", "kind": "template", "title": "Commerce (minimal)", "path": "templates/commerce-minimal", "siteType": "commerce", "contract": "block-palette@3", "tags": ["starter", "commerce"] },
     { "id": "template-marketing-minimal", "kind": "template", "title": "Marketing (minimal)", "path": "templates/marketing-minimal", "siteType": "marketing", "tags": ["starter", "marketing", "landing"] },
     { "id": "template-regulated-vape", "kind": "template", "title": "Regulated vape store", "path": "templates/regulated-vape", "siteType": "commerce", "contract": "block-palette@3", "tags": ["starter", "commerce", "regulated", "vape", "compliance"] },
+    { "id": "template-regulated-hemp", "kind": "template", "title": "Regulated hemp / CBD store", "path": "templates/regulated-hemp", "siteType": "commerce", "contract": "block-palette@3", "tags": ["starter", "commerce", "regulated", "hemp", "cbd", "compliance", "lab-coa"] },
+    { "id": "template-regulated-nicotine-pouch", "kind": "template", "title": "Regulated nicotine pouch store", "path": "templates/regulated-nicotine-pouch", "siteType": "commerce", "contract": "block-palette@3", "tags": ["starter", "commerce", "regulated", "nicotine", "nicotine-pouch", "compliance"] },
 
     { "id": "snippet-blocks", "kind": "snippet-set", "title": "Homepage block snippets", "path": "snippets/blocks", "tags": ["home", "blocks"] },
     { "id": "snippet-chrome", "kind": "snippet-set", "title": "Chrome patterns", "path": "snippets/chrome", "tags": ["chrome", "nav", "footer"] },
@@ -52,6 +54,7 @@
     { "id": "widget-loyalty-signup", "kind": "widget", "title": "Loyalty signup (sandboxed)", "path": "widgets/loyalty-signup", "slot": "product.aside", "isolation": "sandbox", "tags": ["widget", "sandbox", "loyalty"] },
 
     { "id": "recipe-enable-pact-compliance", "kind": "recipe", "title": "Enable PACT Act compliance", "path": "recipes/enable-pact-compliance", "tags": ["compliance", "pact", "regulated"] },
+    { "id": "recipe-lab-coa-dossier", "kind": "recipe", "title": "Lab COA dossier (hemp & supplements)", "path": "recipes/lab-coa-dossier", "tags": ["compliance", "hemp", "supplements", "coa", "lab-coa"] },
     { "id": "recipe-add-subscription-option", "kind": "recipe", "title": "Add a subscription (Autopilot) option", "path": "recipes/add-subscription-option", "tags": ["subscription", "checkout", "purchase-options"] },
 
     { "id": "ci-github-actions", "kind": "ci", "title": "GitHub Actions validate gate", "path": "ci/github-actions/validate.yml", "tags": ["ci", "validate"] },

@@ -1,0 +1,37 @@
+{
+  "announcement": { "text": "21+ only. Adult signature required on delivery.", "variant": "static", "tone": "primary" },
+  "nav": [
+    {
+      "label": "Shop",
+      "href": "/collections",
+      "columns": [
+        { "title": "Pouches", "links": [
+          { "label": "All pouches", "href": "/collections/pouches" },
+          { "label": "Mint", "href": "/collections/mint" }
+        ]}
+      ]
+    },
+    { "label": "Brands", "href": "/brands" },
+    { "label": "Deals", "href": "/collections/sale", "flag": true }
+  ],
+  "headerCtas": [
+    { "label": "Account", "href": "/account", "variant": "ghost" }
+  ],
+  "footer": {
+    "tagline": "Products intended for adults of legal age only.",
+    "columns": [
+      { "title": "Shop", "links": [
+        { "label": "All products", "href": "/collections" },
+        { "label": "Pouches", "href": "/collections/pouches" },
+        { "label": "Sale", "href": "/collections/sale" }
+      ]},
+      { "title": "Help", "links": [
+        { "label": "Shipping & signature", "href": "/pages/shipping" },
+        { "label": "Age verification", "href": "/pages/age-verification" },
+        { "label": "Contact", "href": "/contact" }
+      ]}
+    ],
+    "newsletter": { "title": "Deals & new arrivals", "placeholder": "Email address", "ageAttestation": true },
+    "social": []
+  }
+}

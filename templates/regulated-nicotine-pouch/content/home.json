@@ -1,0 +1,35 @@
+{
+  "$schema": "../../../schemas/home.schema.json",
+  "contract": "block-palette@3",
+  "seoTitle": "Acme Pouch — oral nicotine pouches for adult customers",
+  "seoDescription": "Oral nicotine pouches, curated for adult customers. 21+ only.",
+  "blocks": [
+    {
+      "component": "hero",
+      "eyebrow": "New arrivals",
+      "headline": "Oral nicotine pouches",
+      "subhead": "Curated for adult customers. 21+ only.",
+      "ctaLabel": "Shop new arrivals",
+      "ctaHref": "/collections/new-arrivals"
+    },
+    {
+      "component": "featured_products",
+      "title": "Best sellers",
+      "source": "bestSelling",
+      "limit": 4
+    },
+    {
+      "component": "featured_products",
+      "title": "Mint",
+      "eyebrow": "Popular category",
+      "source": { "tag": "mint" },
+      "limit": 8
+    },
+    {
+      "component": "newsletter",
+      "title": "Deals & new arrivals",
+      "body": "Adults 21+ only. We never share your email.",
+      "placeholder": "Email address"
+    }
+  ]
+}

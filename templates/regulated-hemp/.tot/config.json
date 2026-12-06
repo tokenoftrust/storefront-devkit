@@ -1,0 +1,22 @@
+{
+  "$schema": "../../../schemas/tot-config.schema.json",
+  "tenant": "acme-hemp.example",
+  "scope": "acme-hemp.example",
+  "mappings": [
+    { "workspace": "theme.json", "repo": "tenants/acme-hemp.example/theme.json", "kind": "file" },
+    { "workspace": "capabilities.json", "repo": "tenants/acme-hemp.example/capabilities.json", "kind": "file" },
+    { "workspace": "scripts.json", "repo": "tenants/acme-hemp.example/scripts.json", "kind": "file" },
+    { "workspace": "content/", "repo": "tenants/acme-hemp.example/content/", "kind": "tree" },
+    { "workspace": "public/", "repo": "tenants/acme-hemp.example/public/", "kind": "tree" }
+  ],
+  "siteType": "commerce",
+  "compliance": {
+    "ruleProfile": "hemp-cannabinoids-us",
+    "minAge": 21,
+    "shippingRestriction": "We ship only where these products are legal. Eligibility is confirmed at checkout by ship-to address.",
+    "stateEligibility": {
+      "note": "Availability varies by state and product. Some states restrict or prohibit shipment; eligibility is confirmed at checkout."
+    },
+    "purchaseLimit": { "text": "Quantity limits may apply per order", "reason": "per state law" }
+  }
+}
