@@ -1,0 +1,9 @@
+{
+  "id": "private-app-recipe-odoo-erp-bridge",
+  "kind": "recipe",
+  "title": "Odoo ERP Coexistence Bridge (Odoo 19 JSON-2 and pinned Odoo 18 JSON-RPC, zero PII)",
+  "description": "Runnable Private App recipe that mirrors Storefront orders into Odoo as zero-PII sale orders, records fulfillment status from order.fulfilled and order.partially_fulfilled, routes quarantined returns to a non-fulfillable Odoo bin, and syncs sellable Odoo stock back to Storefront, with RFC 9421 webhook verification, mandatory tenant and install binding, Odoo-side idempotency, strict SSRF pinning and credential redaction.",
+  "tags": ["private-apps", "erp", "odoo", "inventory", "orders", "webhooks", "zero-pii", "recipe"],
+  "contract": "private-apps@1.8.1",
+  "requires": { "node": ">=20" }
+}

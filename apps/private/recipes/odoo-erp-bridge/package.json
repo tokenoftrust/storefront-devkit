@@ -1,0 +1,12 @@
+{
+  "name": "storefront-private-app-recipe-odoo-erp-bridge",
+  "private": true,
+  "type": "module",
+  "description": "Zero-PII Odoo 19 (JSON-2) and pinned Odoo 18 (JSON-RPC) ERP coexistence bridge recipe with vendored connector-kit.",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node self-test.mjs",
+    "self-test": "node self-test.mjs --self-test",
+    "test": "node --test test/*.test.mjs"
+  }
+}
