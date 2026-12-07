@@ -16,7 +16,7 @@
     "nicotineWarning": true,
     "adultSignature": true,
     "shippingRestriction": "Adult signature (21+) required on delivery. Shipping restrictions apply by state.",
-    "stateEligibility": { "restrictedStates": ["NY", "UT", "VT"] },
+    "stateEligibility": { "restrictedStates": ["NY", "UT", "VT", "SD", "HI", "AR"] },
     "purchaseLimit": { "text": "20 cans per order", "reason": "per state law" },
     "exciseTax": {
       "note": "Applicable state tobacco excise taxes are calculated at checkout."
