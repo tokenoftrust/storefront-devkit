@@ -4,9 +4,11 @@
 const DEFAULT_SKU_FIELDS = ['sku', 'SKU', 'vendor_sku', 'vendorSku', 'merchant_sku', 'item_sku', 'product_sku', 'code'];
 const WRAPPER_KEYS = ['items', 'products', 'skus', 'variants', 'data', 'rows', 'records'];
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+export const DEFAULT_TIMEOUT_MS = 20_000;
 
 /**
  * Parse RFC 4180 CSV text (handles BOM, CRLF, quoted commas, doubled quotes) into row objects.
+ * Rejects duplicate headers (case-insensitive) fail-closed.
  * Returns `{ headers, rows }`.
  */
 export function parseCsv(text) {
@@ -63,6 +65,15 @@ export function parseCsv(text) {
   if (nonEmpty.length === 0) return { headers: [], rows: [] };
 
   const headers = nonEmpty[0].map((h) => h.trim());
+  const seenHeaders = new Set();
+  for (const h of headers) {
+    const normalized = h.toLowerCase();
+    if (seenHeaders.has(normalized)) {
+      throw new Error(`Malformed CSV: duplicate column header "${h}"`);
+    }
+    seenHeaders.add(normalized);
+  }
+
   const rows = nonEmpty.slice(1).map((cells) => {
     const obj = {};
     for (let i = 0; i < headers.length; i++) {
@@ -106,58 +117,73 @@ function resolveFieldName(record, explicitField) {
   return undefined;
 }
 
-function unwrapCollection(parsed) {
+function unwrapCollection(parsed, { allowPartial = false } = {}) {
   if (Array.isArray(parsed)) return parsed;
   if (parsed && typeof parsed === 'object') {
+    if (!allowPartial && typeof parsed.nextCursor === 'string' && parsed.nextCursor.trim().length > 0) {
+      throw new Error(
+        'Storefront inventory snapshot is truncated (non-null nextCursor); capture all pages or pass --allow-partial',
+      );
+    }
     for (const key of WRAPPER_KEYS) {
       if (Array.isArray(parsed[key])) return parsed[key];
     }
-    if (typeof parsed.sku === 'string' || typeof parsed.SKU === 'string') return [parsed];
-    // Support keyed maps like { "SKU-1": { qty: 5 }, "SKU-2": { qty: 0 } }
-    const keys = Object.keys(parsed);
-    if (keys.length > 0 && keys.every((k) => parsed[k] == null || typeof parsed[k] === 'object' || typeof parsed[k] === 'number')) {
-      return keys;
-    }
   }
-  throw new Error('Unsupported JSON SKU source: expected an array, a wrapped collection (items/products/skus/data), or a SKU-keyed object');
+  throw new Error(
+    'Unsupported JSON SKU source: expected an array of strings/objects or a wrapped collection (items/products/skus/variants/data/rows/records)',
+  );
 }
 
 /**
  * Extract raw SKU strings from JSON data (parsed object/array or JSON text).
+ * Rejects non-string SKU values fail-closed.
  */
-export function extractSkusFromJson(input, { field } = {}) {
+export function extractSkusFromJson(input, { field, allowPartial = false } = {}) {
   const parsed = typeof input === 'string' ? JSON.parse(input) : input;
-  const entries = unwrapCollection(parsed);
+  const entries = unwrapCollection(parsed, { allowPartial });
   const skus = [];
 
-  for (const entry of entries) {
+  for (let idx = 0; idx < entries.length; idx++) {
+    const entry = entries[idx];
     if (typeof entry === 'string') {
       skus.push(entry);
       continue;
     }
-    if (entry && typeof entry === 'object') {
+    if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
       const direct = resolveFieldName(entry, field);
-      if (typeof direct === 'string' || typeof direct === 'number') {
-        skus.push(String(direct));
+      if (direct !== undefined) {
+        if (typeof direct !== 'string') {
+          throw new Error(`Invalid non-string SKU value at index ${idx}`);
+        }
+        skus.push(direct);
         continue;
       }
       if (Array.isArray(entry.variants) && !field) {
         for (const variant of entry.variants) {
           const vSku = resolveFieldName(variant);
-          if (typeof vSku === 'string' || typeof vSku === 'number') skus.push(String(vSku));
+          if (vSku !== undefined) {
+            if (typeof vSku !== 'string') {
+              throw new Error(`Invalid non-string variant SKU value at index ${idx}`);
+            }
+            skus.push(vSku);
+          }
         }
         continue;
       }
-      if (field) {
-        throw new Error(`Configured field "${field}" not found in JSON record`);
-      }
+      throw new Error(
+        field
+          ? `Configured field "${field}" not found in JSON record at index ${idx}`
+          : `No SKU field found in JSON record at index ${idx}`,
+      );
     }
+    throw new Error(`Unsupported JSON entry at index ${idx}: expected a string SKU or object record`);
   }
   return skus;
 }
 
 /**
- * Extract raw SKU strings from CSV text using an explicit or auto-detected column.
+ * Extract raw SKU strings from CSV text using an explicit or standard SKU column.
+ * Fails closed when no matching SKU column header is present (never guesses an arbitrary single column).
  */
 export function extractSkusFromCsv(text, { field } = {}) {
   const { headers, rows } = parseCsv(text);
@@ -177,9 +203,8 @@ export function extractSkusFromCsv(text, { field } = {}) {
         break;
       }
     }
-    if (!targetHeader && headers.length === 1) targetHeader = headers[0];
     if (!targetHeader) {
-      throw new Error(`Could not auto-detect SKU column in CSV (available columns: ${headers.join(', ')}); pass --vendor-field <column>`);
+      throw new Error(`Could not find a SKU column in CSV (available columns: ${headers.join(', ')}); pass --vendor-field <column>`);
     }
   }
 
@@ -189,7 +214,7 @@ export function extractSkusFromCsv(text, { field } = {}) {
 /**
  * Parse SKUs from text in `json`, `csv`, or `auto` format.
  */
-export function parseSkuSource(text, { format = 'auto', field, filename = '' } = {}) {
+export function parseSkuSource(text, { format = 'auto', field, filename = '', allowPartial = false } = {}) {
   const resolvedFormat =
     format !== 'auto'
       ? format
@@ -201,7 +226,7 @@ export function parseSkuSource(text, { format = 'auto', field, filename = '' } =
             ? 'json'
             : 'csv';
 
-  if (resolvedFormat === 'json') return extractSkusFromJson(text, { field });
+  if (resolvedFormat === 'json') return extractSkusFromJson(text, { field, allowPartial });
   if (resolvedFormat === 'csv') return extractSkusFromCsv(text, { field });
   throw new Error(`Unsupported format "${format}": expected auto, json, or csv`);
 }
@@ -294,17 +319,42 @@ export function validateStorefrontUrl(rawUrl) {
 }
 
 /**
- * Redact any accidental occurrence of a secret token from an error message.
+ * Redact any accidental occurrence of one or more secret strings from text.
  */
-export function redactSecret(message, secret) {
-  const text = String(message ?? '');
-  if (!secret) return text;
-  return text.split(secret).join('[REDACTED]');
+export function redactSecret(message, secrets) {
+  let text = String(message ?? '');
+  const list = Array.isArray(secrets) ? secrets : [secrets];
+  for (const secret of list) {
+    if (typeof secret === 'string' && secret.length > 0) {
+      text = text.split(secret).join('[REDACTED]');
+    }
+  }
+  return text;
+}
+
+async function readTextWithAbort(res, signal) {
+  if (signal?.aborted) {
+    throw signal.reason ?? new Error('Request timed out');
+  }
+  let onAbort;
+  try {
+    return await Promise.race([
+      res.text(),
+      new Promise((_, reject) => {
+        onAbort = () => reject(signal.reason ?? new Error('Request timed out'));
+        signal?.addEventListener('abort', onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort && signal) signal.removeEventListener('abort', onAbort);
+  }
 }
 
 /**
  * Fetch all SKUs from a live Storefront `GET /api/apps/v1/inventory` endpoint using cursor pagination.
- * Never logs or echoes the bearer token.
+ * Enforces `AbortSignal.timeout(timeoutMs)` across both the request and body read, fails closed on
+ * redirects, malformed payloads (missing `items` array), repeated cursors, or page-cap truncation,
+ * and never logs or echoes the bearer token.
  */
 export async function fetchStorefrontInventorySkus({
   storefrontUrl,
@@ -313,10 +363,17 @@ export async function fetchStorefrontInventorySkus({
   locationId,
   limit = 100,
   maxPages = 1000,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
   fetchImpl = fetch,
 }) {
   if (!token || typeof token !== 'string' || token.trim() === '') {
     throw new Error('Live Storefront fetch requires --token or TOT_ACCESS_TOKEN');
+  }
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
+    throw new RangeError('timeoutMs must be a positive safe integer');
+  }
+  if (!Number.isSafeInteger(maxPages) || maxPages <= 0) {
+    throw new RangeError('maxPages must be a positive safe integer');
   }
   const parsedBase = validateStorefrontUrl(storefrontUrl);
   const basePath = parsedBase.pathname.replace(/\/+$/, '');
@@ -332,10 +389,11 @@ export async function fetchStorefrontInventorySkus({
   }
 
   const skus = [];
+  const seenCursors = new Set();
   let cursor = null;
   let pages = 0;
 
-  while (pages < maxPages) {
+  while (true) {
     pages++;
     const reqUrl = new URL(parsedBase.origin);
     reqUrl.pathname = endpointPath;
@@ -343,7 +401,9 @@ export async function fetchStorefrontInventorySkus({
     if (locationId) reqUrl.searchParams.set('locationId', locationId);
     if (cursor) reqUrl.searchParams.set('cursor', cursor);
 
+    const signal = AbortSignal.timeout(timeoutMs);
     let res;
+    let rawBody;
     try {
       res = await fetchImpl(reqUrl.toString(), {
         method: 'GET',
@@ -352,30 +412,48 @@ export async function fetchStorefrontInventorySkus({
           accept: 'application/json',
         },
         redirect: 'error',
+        signal,
       });
+      if (res.status >= 300 && res.status < 400) {
+        throw new Error(`Storefront inventory request refused redirect (HTTP ${res.status})`);
+      }
+      if (!res.ok) {
+        throw new Error(`Storefront inventory request failed with HTTP ${res.status}`);
+      }
+      rawBody = await readTextWithAbort(res, signal);
     } catch (err) {
+      if (err?.message?.startsWith('Storefront inventory request ')) throw err;
       throw new Error(`Storefront inventory request failed: ${redactSecret(err?.message ?? 'network error', token)}`);
-    }
-
-    if (!res.ok) {
-      throw new Error(`Storefront inventory request failed with HTTP ${res.status}`);
     }
 
     let body;
     try {
-      body = await res.json();
+      body = JSON.parse(rawBody);
     } catch {
       throw new Error('Storefront inventory response was not valid JSON');
     }
 
-    const items = Array.isArray(body?.items) ? body.items : Array.isArray(body) ? body : [];
-    for (const item of items) {
-      if (typeof item === 'string') skus.push(item);
-      else if (item && typeof item.sku === 'string') skus.push(item.sku);
+    if (!body || typeof body !== 'object' || !Array.isArray(body.items)) {
+      throw new Error('Storefront inventory response missing required items array');
     }
 
-    const next = typeof body?.nextCursor === 'string' && body.nextCursor.length > 0 ? body.nextCursor : null;
-    if (!next || next === cursor) break;
+    for (let idx = 0; idx < body.items.length; idx++) {
+      const item = body.items[idx];
+      if (!item || typeof item !== 'object' || typeof item.sku !== 'string') {
+        throw new Error(`Storefront inventory response item at index ${idx} missing string sku`);
+      }
+      skus.push(item.sku);
+    }
+
+    const next = typeof body.nextCursor === 'string' && body.nextCursor.length > 0 ? body.nextCursor : null;
+    if (!next) break;
+    if (seenCursors.has(next) || next === cursor) {
+      throw new Error('Storefront inventory pagination failed closed: repeated nextCursor detected');
+    }
+    if (pages >= maxPages) {
+      throw new Error(`Storefront inventory pagination truncated at maxPages=${maxPages} with remaining nextCursor`);
+    }
+    seenCursors.add(next);
     cursor = next;
   }
 

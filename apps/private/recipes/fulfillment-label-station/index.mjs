@@ -16,6 +16,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { ApiClient, ApiError, AuthorizationMetadata, WebhookReceiver } from './vendor/connector-kit/index.js';
 
 const FIXTURE = JSON.parse(
@@ -104,38 +105,55 @@ export function resolveLineWeightGrams({ sku, weightGrams, skuWeightsGrams = {},
   return defaultWeightGrams;
 }
 
+function isAllowedCarrierTrackingUrl(rawUrl, allowedHosts) {
+  if (typeof rawUrl !== 'string' || rawUrl.length === 0) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      parsed.protocol === 'https:' &&
+      !parsed.username &&
+      !parsed.password &&
+      parsed.port === '' &&
+      parsed.hash === '' &&
+      allowedHosts.has(parsed.hostname.toLowerCase())
+    ) {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 /**
  * Validates `trackingUrl` strictly against Storefront's closed `CARRIER_TRACKING_HOSTS` allowlist
- * (overridable by the live `GET /fulfillment/carriers` response). Any non-HTTPS or third-party URL
- * is replaced with the carrier's official tracking page.
+ * (overridable by the live `GET /fulfillment/carriers` response): requires `https://`, no userinfo,
+ * default port (`port === ''`), and empty fragment (`hash === ''`). Any invalid or third-party URL
+ * falls back to the carrier's official tracking page, which is also verified against `allowedHosts`.
  */
 export function sanitizeCarrierTrackingUrl({ carrierCode, trackingNumber, trackingUrl, catalog = PLATFORM_CARRIER_CATALOG }) {
   const profile = resolveCarrierProfile(carrierCode, catalog);
   const allowedHosts = new Set(profile?.trackingHosts ?? CARRIER_TRACKING_HOSTS[carrierCode] ?? []);
-  if (typeof trackingUrl === 'string' && trackingUrl.length > 0) {
-    try {
-      const parsed = new URL(trackingUrl);
-      if (parsed.protocol === 'https:' && !parsed.username && !parsed.password && allowedHosts.has(parsed.hostname.toLowerCase())) {
-        return parsed.toString();
-      }
-    } catch {
-      // Fall through to official carrier URL.
-    }
-  }
+  const verified = isAllowedCarrierTrackingUrl(trackingUrl, allowedHosts);
+  if (verified) return verified;
+
   const builder = CARRIER_TRACKING_URL_TEMPLATES[profile?.code ?? carrierCode];
-  return builder && trackingNumber ? builder(trackingNumber) : null;
+  if (!builder || !trackingNumber) return null;
+  return isAllowedCarrierTrackingUrl(builder(trackingNumber), allowedHosts);
 }
 
 /**
- * Truthful PACT adult-signature attestation: returns `"accepted"` ONLY when the label provider's
- * persisted shipment record explicitly confirms adult signature (`adult_signature` / `true`).
+ * Truthful PACT adult-signature attestation:
+ * - `"accepted"` ONLY when the label provider explicitly confirms adult signature (`true`, `'adult_signature'`, `'accepted'`)
+ * - `"refused"` when the provider explicitly reports adult signature was NOT applied (`false`, `'refused'`)
+ * - `"absent"` when no confirmation field is present (`null`, `undefined`, `'none'`)
  * Never fabricates `"accepted"` from order notes or assumptions.
  */
 export function attestAdultSignature(providerConfirmation) {
   if (providerConfirmation === true || providerConfirmation === 'adult_signature' || providerConfirmation === 'accepted') {
     return 'accepted';
   }
-  if (providerConfirmation === 'refused') return 'refused';
+  if (providerConfirmation === false || providerConfirmation === 'refused') return 'refused';
   return 'absent';
 }
 
@@ -169,10 +187,16 @@ function createRequest({ baseUrl, tenant, tenantId, accessToken, auth, fetchImpl
 
 export function createLabelStationConnector({ baseUrl, tenant, tenantId, accessToken, auth, fetchImpl = fetch }) {
   const seenEvents = new Set();
+  const assignmentStates = new Map(); // assignmentId -> { orderId, state }
+  const voidedPurchaseIds = new Set();
+  const cancelledOrders = new Set();
 
   const request = createRequest({ baseUrl, tenant, tenantId, accessToken, auth, fetchImpl });
 
   return {
+    assignmentStates,
+    voidedPurchaseIds,
+    cancelledOrders,
     listCarriers() {
       return request('GET', '/fulfillment/carriers');
     },
@@ -198,6 +222,12 @@ export function createLabelStationConnector({ baseUrl, tenant, tenantId, accessT
     handleAssignmentWebhook(event) {
       if (seenEvents.has(event.id)) return { duplicate: true, state: null };
       seenEvents.add(event.id);
+      if (event.data?.assignmentId) {
+        assignmentStates.set(event.data.assignmentId, {
+          orderId: event.data.orderId,
+          state: event.data.state,
+        });
+      }
       return {
         duplicate: false,
         assignmentId: event.data.assignmentId,
@@ -206,12 +236,52 @@ export function createLabelStationConnector({ baseUrl, tenant, tenantId, accessT
         state: event.data.state,
       };
     },
+    /**
+     * Handles `fulfillment.label.voided`: records the voided `purchaseId` and flags the assignment
+     * for reconciliation (`GET /fulfillment/assignments`) to obtain the replacement `purchaseId`.
+     */
+    handleLabelVoidedWebhook(event) {
+      if (seenEvents.has(event.id)) return { duplicate: true, action: null };
+      seenEvents.add(event.id);
+      const voidedPurchaseId = event.data?.purchaseId ?? null;
+      if (voidedPurchaseId) voidedPurchaseIds.add(voidedPurchaseId);
+      if (event.data?.assignmentId) {
+        assignmentStates.set(event.data.assignmentId, {
+          orderId: event.data.orderId,
+          state: 'needs_reconcile',
+        });
+      }
+      return {
+        duplicate: false,
+        action: 'reconcile_for_replacement_purchase_id',
+        assignmentId: event.data?.assignmentId ?? null,
+        orderId: event.data?.orderId ?? null,
+        voidedPurchaseId,
+      };
+    },
+    /** Handles `order.cancelled`: marks the order cancelled so un-scanned labels are voided and stopped. */
+    handleOrderCancelledWebhook(event) {
+      if (seenEvents.has(event.id)) return { duplicate: true, action: null };
+      seenEvents.add(event.id);
+      const orderId = event.data?.id ?? event.data?.orderId ?? null;
+      if (orderId) {
+        cancelledOrders.add(orderId);
+        for (const [assignmentId, rec] of assignmentStates.entries()) {
+          if (rec.orderId === orderId) assignmentStates.set(assignmentId, { ...rec, state: 'cancelled' });
+        }
+      }
+      return {
+        duplicate: false,
+        action: 'void_unscanned_and_cancel_order',
+        orderId,
+      };
+    },
   };
 }
 
 /**
  * Verifies a delivery (body digest, RFC 9421 signature, replay guard) with the vendored
- * connector-kit `WebhookReceiver`, then hands only verified, first-seen events to the connector.
+ * connector-kit `WebhookReceiver`, then dispatches lifecycle events to the matching handler.
  * `endpoint` is the registered `webhooks.endpoint` exactly as written in `tot-app.json`.
  */
 export function createLabelStationWebhookReceiver({
@@ -233,7 +303,13 @@ export function createLabelStationWebhookReceiver({
   return {
     handleRequest: (request) =>
       receiver.handleRequest(request, async (event) => {
-        connector.handleAssignmentWebhook(event);
+        if (event.type === 'com.tokenoftrust.storefront.fulfillment.label.voided') {
+          connector.handleLabelVoidedWebhook(event);
+        } else if (event.type === 'com.tokenoftrust.storefront.order.cancelled') {
+          connector.handleOrderCancelledWebhook(event);
+        } else {
+          connector.handleAssignmentWebhook(event);
+        }
       }),
   };
 }
@@ -439,8 +515,8 @@ export async function runSelfTest() {
     lines: [{ sku: 'VAPE-KIT-STARTER', quantity: 2 }],
     carrier: 'UPS',
     service: 'GROUND_ADULT_SIG',
-    trackingNumber: '1Z9999999999999991',
-    trackingUrl: 'https://www.ups.com/track?tracknum=1Z9999999999999991',
+    trackingNumber: 'EXAMPLE-UPS-0001',
+    trackingUrl: 'https://www.ups.com/track?tracknum=EXAMPLE-UPS-0001',
     adultSignature: 'accepted',
   });
   assert.equal(carton1.status, 200);
@@ -487,8 +563,8 @@ export async function runSelfTest() {
     outcome: 'purchased',
     carrier: 'UPS',
     service: 'GROUND',
-    trackingNumber: '1Z9999999999999999',
-    trackingUrl: 'https://www.ups.com/track?tracknum=1Z9999999999999999',
+    trackingNumber: 'EXAMPLE-UPS-0002',
+    trackingUrl: 'https://www.ups.com/track?tracknum=EXAMPLE-UPS-0002',
     adultSignature: 'accepted',
   });
   assert.equal(label2.status, 200);
@@ -512,7 +588,7 @@ export async function runSelfTest() {
   };
 }
 
-if (process.argv.includes('--self-test') || import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv.includes('--self-test') || (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)) {
   const summary = await runSelfTest();
   console.log(JSON.stringify({ event: 'fulfillment-label-station:self-test:passed', ...summary }));
 }

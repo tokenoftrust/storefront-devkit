@@ -25,9 +25,9 @@ zero webhooks) and run with `DUOPLANE_INVENTORY_ONLY=1`:
 | Setting | Default | Behavior |
 |---|---|---|
 | `DUOPLANE_INVENTORY_ONLY` | `0` | `1` runs supplier stock sync only (startup + `VENDOR_STOCK_SECONDS` interval) and skips fulfillment assignment intake, PO creation, and tracking polls. |
-| `DUOPLANE_MIN_STOCK_THRESHOLD` | `0` | Non-negative integer; vendor `quantity_available` strictly `< N` (and negative or malformed values) clamps to `0`. Invalid negative or non-integer values fail closed at startup (`parseMinStockThreshold`). |
+| `DUOPLANE_MIN_STOCK_THRESHOLD` | `0` | Non-negative integer; vendor `quantity_available` strictly `< N` (and negative finite values) clamps to `0`. Invalid negative/non-integer thresholds and boolean/non-numeric/out-of-range quantities fail closed (`parseMinStockThreshold`, `parseVendorQuantity`). |
 | `DUOPLANE_STOCK_FULFILLABLE` | `0` | `1` registers synced locations with `isFulfillable: true` and `kind: "warehouse"` (Storefront fulfillable location kind); `0` registers non-fulfillable `dropship_vendor` locations (`buildVendorLocationWrite`). |
-| `DUOPLANE_STOCK_LOCATION_ID` | *(unset)* | **Single-location mode:** sums supplier counts per SKU across all vendors first, then applies `DUOPLANE_MIN_STOCK_THRESHOLD` to the total. Catalog SKUs absent from all vendor feeds are written as `0`. Replaces `VENDOR_LOCATION_PREFIX`. |
+| `DUOPLANE_STOCK_LOCATION_ID` | *(unset)* | **Single-location mode:** sums supplier counts per SKU across all vendors first, then applies `DUOPLANE_MIN_STOCK_THRESHOLD` to the total and attaches `observedAt` (ISO-8601 UTC). Only previously-managed SKUs (`managedSkus`) absent from all vendor feeds are written as `0`; unmanaged store catalog SKUs are never zeroed. Replaces `VENDOR_LOCATION_PREFIX`. |
 | `VENDOR_LOCATION_PREFIX` | *(required unless single-location is set)* | **Per-vendor mode:** declares `<prefix><vendorId>` per supplier and applies `DUOPLANE_MIN_STOCK_THRESHOLD` per supplier independently (`aggregateVendorStock`). |
 
 ### Pre-cutover SKU Reconciliation (`tools/sku-diff.mjs`)

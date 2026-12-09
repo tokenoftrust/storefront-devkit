@@ -55,9 +55,10 @@ to read `assignmentId`, `orderId`, `displayOrderNumber`, `purchaseId`, `location
   validated against `^[A-Za-z0-9._-]{1,50}$` before sending to the label station or OMS.
 - **Line weight (`resolveLineWeightGrams`):** Prefer explicit operator SKU weight overrides, then
   the line's Storefront `weightGrams` (backed by `catalog:read` where needed), then a configured default.
-- **Voids & cancellations:** Subscribe to `fulfillment.label.voided` (tracks the new `purchaseId`
-  for replacement labels) and `order.cancelled` (voids un-scanned labels and cancels the order in
-  the shipping platform idempotently).
+- **Voids & cancellations:** Subscribe to `fulfillment.label.voided` (carries the **voided**
+  label's `purchaseId` so the station records the void and reconciles `GET /fulfillment/assignments`
+  for the replacement attempt's next `purchaseId`) and `order.cancelled` (voids un-scanned labels
+  and cancels the order in the shipping platform idempotently).
 
 ### 2. Live carrier catalog, PACT Act enforcement, and `CARRIER_TRACKING_HOSTS` allowlist (`GET /api/apps/v1/fulfillment/carriers`)
 

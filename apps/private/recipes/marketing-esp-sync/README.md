@@ -19,12 +19,13 @@ both **email-only ESP connectors** (such as Brevo REST v3) and **gated SMS recov
    (`shippingStateCode`) are forwarded only when present (never downgraded to `false`).
 3. **Signed `resumeUrl` validation (`validateSignedResumeUrl`):** When an email abandoned-cart flow
    forwards a checkout recovery link, validate `resumeUrl` strictly against `TOT_STOREFRONT_ORIGIN`
-   (`https://` origin match, `/api/commerce/checkout-resume?token=v1.<checkoutId>.<exp>.<mac>`
-   grammar, zero extra/PII query parameters) before any contact read.
-4. **Keyed HMAC-SHA256 email blind-index opt-out webhook (`computeEmailBlindIndex`):** Store only
-   `hmac(BREVO_BLIND_INDEX_KEY, normalizeEmail(email)) -> customerHash` (`BREVO_BLIND_INDEX_KEY`
-   >= 32 chars, fail-closed at startup) so inbound ESP opt-out webhooks (`unsubscribed`,
-   `hardBounce`, `spam` -> `mapProviderOptOutReason`) resolve `customerHash` and call
+   (`https://` origin match, `/api/commerce/checkout-resume?token=v1.<checkoutId>.<positiveIntExp>.<64-hex-mac>`
+   grammar, empty URL fragment/hash, zero extra/PII query parameters) before any contact read.
+4. **Keyed HMAC-SHA256 email blind-index opt-out webhook (`computeEmailBlindIndex`):** Configure
+   `blindIndexKey` (`BREVO_BLIND_INDEX_KEY` >= 32 chars, fail-closed at startup) and a durable
+   `blindIndexStore` so contact sync indexes `hmac(key, normalizeEmail(email)) -> customerHash` and
+   `recordOptOut({ email, channel: "email", reason, occurredAt, providerEventId })` resolves
+   `customerHash` and maps provider events (`unsubscribed`, `hardBounce`, `spam`) to
    `POST /customers/{customerHash}/marketing-opt-out` with zero plaintext email stored or logged.
 5. **Shipping confirmation email (`BREVO_SHIPPING_EMAIL=0` default):** Disabled by default because
    Storefront sends native Shipping Confirmation emails to all buyers (not only marketing opt-ins).

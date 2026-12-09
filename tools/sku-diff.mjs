@@ -5,6 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
+  DEFAULT_TIMEOUT_MS,
   diffSkus,
   fetchStorefrontInventorySkus,
   formatHumanReport,
@@ -20,7 +21,7 @@ Required:
   --vendor <path>           Path to vendor SKU source (JSON array/object or CSV)
   --storefront <path>       Path to Storefront inventory JSON (e.g. GET /api/apps/v1/inventory)
     OR
-  --storefront-url <url>    Live Storefront origin or inventory URL (https://, or loopback http://)
+  --storefront-url <url>    Live Storefront origin or inventory URL (https or loopback http)
 
 Options:
   --vendor-format <fmt>     auto | json | csv (default: auto)
@@ -30,11 +31,39 @@ Options:
   --token <bearer>          Bearer token for --storefront-url (or set TOT_ACCESS_TOKEN; never logged)
   --tenant <slug>           Optional tenant slug for shared preview host URLs
   --location-id <id>        Optional locationId query param for live inventory reads
+  --timeout-ms <ms>         Live HTTP request + body timeout in ms (default: ${DEFAULT_TIMEOUT_MS})
+  --allow-partial           Permit a captured --storefront JSON file with a non-null nextCursor
   --case-insensitive        Compare SKUs case-insensitively (alias: --ignore-case)
   --no-trim                 Preserve leading/trailing whitespace instead of trimming
   --json                    Print machine-readable JSON output
   --help, -h                Show this help text
 `;
+
+function collectSensitiveValues(argv, env) {
+  const secrets = [];
+  if (typeof env?.TOT_ACCESS_TOKEN === 'string' && env.TOT_ACCESS_TOKEN.length > 0) {
+    secrets.push(env.TOT_ACCESS_TOKEN);
+  }
+  for (let i = 0; i < argv.length; i++) {
+    const arg = String(argv[i] ?? '');
+    if (arg === '--token' && i + 1 < argv.length) {
+      secrets.push(String(argv[i + 1]));
+    } else if (/^--[a-z0-9-]*token=/i.test(arg)) {
+      const value = arg.slice(arg.indexOf('=') + 1);
+      if (value) secrets.push(value);
+    }
+  }
+  return secrets;
+}
+
+function sanitizeArgLabel(arg) {
+  const str = String(arg ?? '');
+  const eq = str.indexOf('=');
+  if (eq > 0 && /^--[a-z0-9-]*(?:token|secret|key|password)/i.test(str.slice(0, eq))) {
+    return `${str.slice(0, eq)}=[REDACTED]`;
+  }
+  return str;
+}
 
 export function parseArgs(argv) {
   const opts = {
@@ -48,6 +77,8 @@ export function parseArgs(argv) {
     token: null,
     tenant: null,
     locationId: null,
+    timeoutMs: DEFAULT_TIMEOUT_MS,
+    allowPartial: false,
     caseInsensitive: false,
     trim: true,
     json: false,
@@ -55,11 +86,16 @@ export function parseArgs(argv) {
   };
 
   for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
+    const raw = argv[i];
+    const eq = raw.startsWith('--') ? raw.indexOf('=') : -1;
+    const arg = eq > 0 ? raw.slice(0, eq) : raw;
+    const inlineVal = eq > 0 ? raw.slice(eq + 1) : null;
     const next = () => {
+      if (inlineVal !== null) return inlineVal;
       if (i + 1 >= argv.length) throw new Error(`Missing value for ${arg}`);
       return argv[++i];
     };
+
     if (arg === '--help' || arg === '-h') opts.help = true;
     else if (arg === '--vendor') opts.vendor = next();
     else if (arg === '--vendor-format') opts.vendorFormat = next();
@@ -71,24 +107,32 @@ export function parseArgs(argv) {
     else if (arg === '--token') opts.token = next();
     else if (arg === '--tenant') opts.tenant = next();
     else if (arg === '--location-id') opts.locationId = next();
+    else if (arg === '--timeout-ms') {
+      const parsed = Number(next());
+      if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+        throw new Error('Invalid --timeout-ms: expected a positive integer');
+      }
+      opts.timeoutMs = parsed;
+    } else if (arg === '--allow-partial') opts.allowPartial = true;
     else if (arg === '--case-insensitive' || arg === '--ignore-case') opts.caseInsensitive = true;
     else if (arg === '--no-trim') opts.trim = false;
     else if (arg === '--json') opts.json = true;
-    else throw new Error(`Unknown argument: ${arg}`);
+    else throw new Error(`Unknown argument: ${sanitizeArgLabel(raw)}`);
   }
 
   return opts;
 }
 
 export async function runCli(argv, { env = process.env, fetchImpl = fetch, stdout = process.stdout, stderr = process.stderr } = {}) {
-  let token = null;
+  const secrets = collectSensitiveValues(argv, env);
   try {
     const opts = parseArgs(argv);
     if (opts.help) {
       stdout.write(USAGE);
       return 0;
     }
-    token = opts.token ?? env.TOT_ACCESS_TOKEN ?? null;
+    const token = opts.token ?? env.TOT_ACCESS_TOKEN ?? null;
+    if (token && !secrets.includes(token)) secrets.push(token);
 
     if (!opts.vendor) {
       throw new Error('Missing required --vendor <path>');
@@ -111,6 +155,7 @@ export async function runCli(argv, { env = process.env, fetchImpl = fetch, stdou
         format: opts.storefrontFormat,
         field: opts.storefrontField ?? undefined,
         filename: opts.storefront,
+        allowPartial: opts.allowPartial,
       });
     } else {
       storefrontSkus = await fetchStorefrontInventorySkus({
@@ -118,6 +163,7 @@ export async function runCli(argv, { env = process.env, fetchImpl = fetch, stdou
         token,
         tenant: opts.tenant ?? undefined,
         locationId: opts.locationId ?? undefined,
+        timeoutMs: opts.timeoutMs,
         fetchImpl,
       });
     }
@@ -127,14 +173,11 @@ export async function runCli(argv, { env = process.env, fetchImpl = fetch, stdou
       caseInsensitive: opts.caseInsensitive,
     });
 
-    if (opts.json) {
-      stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-    } else {
-      stdout.write(formatHumanReport(result));
-    }
+    const rendered = opts.json ? `${JSON.stringify(result, null, 2)}\n` : formatHumanReport(result);
+    stdout.write(redactSecret(rendered, secrets));
     return 0;
   } catch (err) {
-    const safeMsg = redactSecret(err?.message ?? String(err), token);
+    const safeMsg = redactSecret(err?.message ?? String(err), secrets);
     stderr.write(`sku-diff error: ${safeMsg}\n`);
     return 1;
   }

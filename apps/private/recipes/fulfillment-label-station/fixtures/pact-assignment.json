@@ -69,7 +69,7 @@
   "recipient": {
     "orderId": "ord_pact_9001",
     "name": "Alex Example",
-    "line1": "100 Regulated Commerce Way",
+    "line1": "100 Example Commerce Way",
     "city": "Austin",
     "region": "TX",
     "postalCode": "78701",

@@ -53,22 +53,40 @@ test('displayOrderNumber, line weightGrams, CARRIER_TRACKING_HOSTS sanitization,
   assert.equal(
     sanitizeCarrierTrackingUrl({
       carrierCode: 'UPS',
-      trackingNumber: '1Z999AA10123456784',
-      trackingUrl: 'https://www.ups.com/track?tracknum=1Z999AA10123456784',
+      trackingNumber: 'EXAMPLE-UPS-0001',
+      trackingUrl: 'https://www.ups.com/track?tracknum=EXAMPLE-UPS-0001',
     }),
-    'https://www.ups.com/track?tracknum=1Z999AA10123456784',
+    'https://www.ups.com/track?tracknum=EXAMPLE-UPS-0001',
   );
+  // Third-party host, non-default port, and non-empty fragment must all fall back to official carrier page.
+  for (const badUrl of [
+    'https://aggregator.example.test/track/EXAMPLE-UPS-0001',
+    'https://www.ups.com:8443/track?tracknum=EXAMPLE-UPS-0001',
+    'https://www.ups.com/track?tracknum=EXAMPLE-UPS-0001#pii',
+  ]) {
+    assert.equal(
+      sanitizeCarrierTrackingUrl({
+        carrierCode: 'UPS',
+        trackingNumber: 'EXAMPLE-UPS-0001',
+        trackingUrl: badUrl,
+      }),
+      'https://www.ups.com/track?tracknum=EXAMPLE-UPS-0001',
+    );
+  }
+  // Fallback URL is also verified against the live carrier catalog allowlist.
   assert.equal(
     sanitizeCarrierTrackingUrl({
       carrierCode: 'UPS',
-      trackingNumber: '1Z999AA10123456784',
-      trackingUrl: 'https://aggregator.example.test/track/1Z999AA10123456784',
+      trackingNumber: 'EXAMPLE-UPS-0001',
+      trackingUrl: 'https://aggregator.example.test/track/EXAMPLE-UPS-0001',
+      catalog: [{ code: 'UPS', slug: 'ups', trackingHosts: ['tracking.example.test'] }],
     }),
-    'https://www.ups.com/track?tracknum=1Z999AA10123456784',
+    null,
   );
 
   assert.equal(attestAdultSignature('adult_signature'), 'accepted');
   assert.equal(attestAdultSignature(true), 'accepted');
+  assert.equal(attestAdultSignature(false), 'refused');
   assert.equal(attestAdultSignature('refused'), 'refused');
   assert.equal(attestAdultSignature('none'), 'absent');
   assert.equal(attestAdultSignature(undefined), 'absent');
@@ -177,4 +195,37 @@ test('Ed25519 and RSA signed deliveries verify while expired, invalid-signature,
     (await receiver.handleRequest(signReq({ ...baseEvent, id: 'evt_wrong_tenant', tenantid: 'other', source: '/tenants/other/storefront' }))).status,
     403,
   );
+
+  // Lifecycle dispatch: fulfillment.label.voided records the voided purchaseId and order.cancelled cancels the order.
+  assert.equal(
+    (
+      await receiver.handleRequest(
+        signReq({
+          ...baseEvent,
+          id: 'evt_voided_1',
+          type: 'com.tokenoftrust.storefront.fulfillment.label.voided',
+          data: { assignmentId: 'asg_pact_01J9Z8', orderId: 'ord_pact_9001', purchaseId: 'pur_PACT9001_A1' },
+        }),
+      )
+    ).status,
+    202,
+  );
+  assert.ok(connector.voidedPurchaseIds.has('pur_PACT9001_A1'));
+  assert.equal(connector.assignmentStates.get('asg_pact_01J9Z8')?.state, 'needs_reconcile');
+
+  assert.equal(
+    (
+      await receiver.handleRequest(
+        signReq({
+          ...baseEvent,
+          id: 'evt_cancelled_1',
+          type: 'com.tokenoftrust.storefront.order.cancelled',
+          data: { id: 'ord_pact_9001' },
+        }),
+      )
+    ).status,
+    202,
+  );
+  assert.ok(connector.cancelledOrders.has('ord_pact_9001'));
+  assert.equal(connector.assignmentStates.get('asg_pact_01J9Z8')?.state, 'cancelled');
 });

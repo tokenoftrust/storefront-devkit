@@ -63,7 +63,7 @@ test('diffSkus handles whitespace trimming, --no-trim, duplicates, and case-inse
   assert.deepEqual(untrimmed.storefrontOnly, ['SKU-1']);
 });
 
-test('extractSkusFromJson handles arrays, wrapped Storefront inventory responses, custom fields, and nested variants', () => {
+test('extractSkusFromJson handles arrays, wrapped Storefront inventory responses, custom fields, and rejects single objects or non-string SKUs', () => {
   assert.deepEqual(extractSkusFromJson(['A', 'B']), ['A', 'B']);
   assert.deepEqual(
     extractSkusFromJson({
@@ -83,9 +83,14 @@ test('extractSkusFromJson handles arrays, wrapped Storefront inventory responses
     extractSkusFromJson({ products: [{ handle: 'p1', variants: [{ sku: 'VAR-1' }, { sku: 'VAR-2' }] }] }),
     ['VAR-1', 'VAR-2'],
   );
+
+  // Single object {"sku": 123} must never be treated as a map whose key "sku" is a SKU.
+  assert.throws(() => extractSkusFromJson({ sku: 123 }), /Unsupported JSON SKU source/);
+  assert.throws(() => extractSkusFromJson([{ sku: 123 }]), /non-string SKU/);
+  assert.throws(() => extractSkusFromJson({ items: [{ sku: true }] }), /non-string SKU/);
 });
 
-test('parseCsv and extractSkusFromCsv handle BOM, CRLF, quoted commas, escaped quotes, and custom column names', () => {
+test('parseCsv and extractSkusFromCsv reject duplicate headers and arbitrary single-column CSVs', () => {
   const csv = '\uFEFFitem_code,Title,Qty\r\n"SKU-001","Widget, ""Pro"" Edition",12\r\nSKU-002,Basic,0\r\n\r\n';
   const parsed = parseCsv(csv);
   assert.deepEqual(parsed.headers, ['item_code', 'Title', 'Qty']);
@@ -94,6 +99,38 @@ test('parseCsv and extractSkusFromCsv handle BOM, CRLF, quoted commas, escaped q
 
   assert.deepEqual(extractSkusFromCsv(csv, { field: 'item_code' }), ['SKU-001', 'SKU-002']);
   assert.throws(() => extractSkusFromCsv(csv, { field: 'missing_col' }), /not found/);
+
+  // Single-column CSV headed "email" must fail closed rather than treating emails as SKUs.
+  assert.throws(() => extractSkusFromCsv('email\nperson@example.com\n'), /Could not find a SKU column/);
+  // Duplicate CSV headers (case-insensitive) must fail closed.
+  assert.throws(() => parseCsv('sku,Title,SKU\nA,Widget,B\n'), /duplicate column header/);
+});
+
+test('captured --storefront JSON with non-null nextCursor fails closed unless --allow-partial is passed', async (t) => {
+  const dir = withTempDir(t);
+  const vendorPath = join(dir, 'vendor.json');
+  const truncatedPath = join(dir, 'truncated.json');
+  writeFileSync(vendorPath, JSON.stringify(['SKU-1', 'SKU-2']));
+  writeFileSync(truncatedPath, JSON.stringify({ items: [{ sku: 'SKU-1' }], nextCursor: 'cursor-page-2' }));
+
+  let out = '';
+  let err = '';
+  const failed = await runCli(['--vendor', vendorPath, '--storefront', truncatedPath, '--json'], {
+    stdout: { write: (s) => { out += s; } },
+    stderr: { write: (s) => { err += s; } },
+  });
+  assert.equal(failed, 1);
+  assert.equal(out, '');
+  assert.match(err, /truncated \(non-null nextCursor\)/);
+
+  out = '';
+  err = '';
+  const allowed = await runCli(['--vendor', vendorPath, '--storefront', truncatedPath, '--allow-partial', '--json'], {
+    stdout: { write: (s) => { out += s; } },
+    stderr: { write: (s) => { err += s; } },
+  });
+  assert.equal(allowed, 0, err);
+  assert.equal(JSON.parse(out).matchedCount, 1);
 });
 
 test('CLI compares CSV vendor export against Storefront inventory JSON with --json and human output', (t) => {
@@ -202,7 +239,40 @@ test('live Storefront fetch follows nextCursor pagination, routes tenant path, a
   assert.deepEqual(report.storefrontOnly, ['LIVE-2']);
 });
 
-test('live fetch redacts tokens on transport/auth errors and refuses insecure non-loopback HTTP URLs', async (t) => {
+test('CLI never echoes raw --token=<value> on unknown-arg errors and redacts reflected tokens from stdout', async (t) => {
+  const dir = withTempDir(t);
+  const vendorPath = join(dir, 'vendor.json');
+  writeFileSync(vendorPath, JSON.stringify(['SKU-1']));
+
+  const secretToken = 'EXAMPLE_RAW_TOKEN_LEAK_GUARD_777';
+
+  // Unknown --*-token=<val> argument must never echo the secret value.
+  let err = '';
+  const badArgCode = await runCli([`--bad-token=${secretToken}`], {
+    stdout: { write: () => {} },
+    stderr: { write: (s) => { err += s; } },
+  });
+  assert.equal(badArgCode, 1);
+  assert.ok(!err.includes(secretToken), 'stderr must not echo unknown --*-token value');
+  assert.match(err, /\[REDACTED\]/);
+
+  // Reflected token in upstream response must be redacted from stdout.
+  let out = '';
+  err = '';
+  const reflectedCode = await runCli(
+    ['--vendor', vendorPath, '--storefront-url', 'https://store.example.test', `--token=${secretToken}`, '--json'],
+    {
+      fetchImpl: async () => new Response(JSON.stringify({ items: [{ sku: secretToken }], nextCursor: null }), { status: 200 }),
+      stdout: { write: (s) => { out += s; } },
+      stderr: { write: (s) => { err += s; } },
+    },
+  );
+  assert.equal(reflectedCode, 0, err);
+  assert.ok(!out.includes(secretToken), 'stdout must redact any reflected bearer token');
+  assert.match(out, /\[REDACTED\]/);
+});
+
+test('live fetch fails closed on missing items array, repeated nextCursor, page-cap truncation, redirects, and timeouts', async (t) => {
   const dir = withTempDir(t);
   const vendorPath = join(dir, 'vendor.json');
   writeFileSync(vendorPath, JSON.stringify(['SKU-1']));
@@ -232,6 +302,69 @@ test('live fetch redacts tokens on transport/auth errors and refuses insecure no
       fetchImpl: async () => { throw new Error('should not fetch'); },
     }),
     /https:\/\/ is required/,
+  );
+
+  // Missing items array must fail closed instead of returning empty inventory.
+  await assert.rejects(
+    fetchStorefrontInventorySkus({
+      storefrontUrl: 'https://store.example.test',
+      token: secretToken,
+      fetchImpl: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    }),
+    /missing required items array/,
+  );
+
+  // Repeated nextCursor must fail closed.
+  await assert.rejects(
+    fetchStorefrontInventorySkus({
+      storefrontUrl: 'https://store.example.test',
+      token: secretToken,
+      fetchImpl: async () => new Response(JSON.stringify({ items: [{ sku: 'A' }], nextCursor: 'stuck' }), { status: 200 }),
+    }),
+    /repeated nextCursor/,
+  );
+
+  // Reaching maxPages while nextCursor is still non-null must fail closed.
+  let pageNum = 0;
+  await assert.rejects(
+    fetchStorefrontInventorySkus({
+      storefrontUrl: 'https://store.example.test',
+      token: secretToken,
+      maxPages: 2,
+      fetchImpl: async () => {
+        pageNum++;
+        return new Response(JSON.stringify({ items: [{ sku: `A-${pageNum}` }], nextCursor: `page-${pageNum + 1}` }), { status: 200 });
+      },
+    }),
+    /truncated at maxPages=2/,
+  );
+
+  // 3xx redirect must fail closed.
+  await assert.rejects(
+    fetchStorefrontInventorySkus({
+      storefrontUrl: 'https://store.example.test',
+      token: secretToken,
+      fetchImpl: async () => new Response(null, { status: 302, headers: { location: 'https://other.example.test' } }),
+    }),
+    /refused redirect/,
+  );
+
+  // Timeout must abort both request and hanging body read.
+  await assert.rejects(
+    fetchStorefrontInventorySkus({
+      storefrontUrl: 'https://store.example.test',
+      token: secretToken,
+      timeoutMs: 30,
+      fetchImpl: async (_url, init) => {
+        assert.ok(init.signal instanceof AbortSignal);
+        return {
+          ok: true,
+          status: 200,
+          text: () => new Promise(() => {}),
+        };
+      },
+    }),
+    /Storefront inventory request failed/,
   );
 
   assert.deepEqual(parseSkuSource('["A","B"]', { format: 'auto' }), ['A', 'B']);

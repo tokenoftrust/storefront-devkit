@@ -134,7 +134,10 @@ test('DUOPLANE_MIN_STOCK_THRESHOLD clamping, fail-closed validation, fulfillable
   assert.equal(clampVendorStock(4, 5), 0);
   assert.equal(clampVendorStock(5, 5), 5);
   assert.equal(clampVendorStock(-3, 0), 0);
-  assert.equal(clampVendorStock('NaN', 0), 0);
+  assert.throws(() => clampVendorStock(true, 0), RangeError);
+  assert.throws(() => clampVendorStock(false, 0), RangeError);
+  assert.throws(() => clampVendorStock('NaN', 0), RangeError);
+  assert.throws(() => clampVendorStock(Number.MAX_SAFE_INTEGER + 10, 0), RangeError);
 
   assert.deepEqual(buildVendorLocationWrite({ name: 'Dropship Pool', stockFulfillable: true }), {
     name: 'Dropship Pool',
@@ -149,19 +152,23 @@ test('DUOPLANE_MIN_STOCK_THRESHOLD clamping, fail-closed validation, fulfillable
     status: 'active',
   });
 
+  const observedAt = '2026-12-09T01:00:00.000Z';
+  // Unmanaged catalog SKU ('SKU-UNMANAGED') must NEVER be zeroed; only managedSkus absent from feeds go to 0.
   const singleLoc = aggregateVendorStock({
     vendorFeeds: [
       { vendorId: 'v-a', quantities: { 'SKU-1': 3, 'SKU-2': 2 } },
       { vendorId: 'v-b', quantities: { 'SKU-1': 2, 'SKU-2': 1 } },
     ],
-    catalogSkus: ['SKU-1', 'SKU-2', 'SKU-3'],
+    managedSkus: ['SKU-1', 'SKU-2', 'SKU-DROPPED'],
+    catalogSkus: ['SKU-1', 'SKU-2', 'SKU-DROPPED', 'SKU-UNMANAGED'],
     stockLocationId: 'loc-dropship-all',
     minStockThreshold: 5,
+    observedAt,
   });
   assert.deepEqual(singleLoc, [
-    { sku: 'SKU-1', locationId: 'loc-dropship-all', onHand: 5 },
-    { sku: 'SKU-2', locationId: 'loc-dropship-all', onHand: 0 },
-    { sku: 'SKU-3', locationId: 'loc-dropship-all', onHand: 0 },
+    { sku: 'SKU-1', locationId: 'loc-dropship-all', onHand: 5, observedAt },
+    { sku: 'SKU-2', locationId: 'loc-dropship-all', onHand: 0, observedAt },
+    { sku: 'SKU-DROPPED', locationId: 'loc-dropship-all', onHand: 0, observedAt },
   ]);
 
   const perVendor = aggregateVendorStock({
@@ -171,9 +178,10 @@ test('DUOPLANE_MIN_STOCK_THRESHOLD clamping, fail-closed validation, fulfillable
     ],
     vendorLocationPrefix: 'loc-sup-',
     minStockThreshold: 5,
+    observedAt,
   });
   assert.deepEqual(perVendor, [
-    { sku: 'SKU-1', locationId: 'loc-sup-v-a', onHand: 0 },
-    { sku: 'SKU-1', locationId: 'loc-sup-v-b', onHand: 6 },
+    { sku: 'SKU-1', locationId: 'loc-sup-v-a', onHand: 0, observedAt },
+    { sku: 'SKU-1', locationId: 'loc-sup-v-b', onHand: 6, observedAt },
   ]);
 });

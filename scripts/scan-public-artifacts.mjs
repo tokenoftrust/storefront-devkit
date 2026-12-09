@@ -10,14 +10,22 @@ import { fileURLToPath } from 'node:url';
 
 const CONTRACT = 'apps/private/contract/';
 const RECIPES = ['marketing-esp-sync', 'accounting-gl-close', 'affiliate-s2s-postback', 'bi-warehouse-export'];
+const CONNECTOR_RECIPES = ['dropship-multi-supplier', 'fulfillment-label-station', 'inventory-sync-wms'];
 const HOSTING = 'apps/private/hosting';
 const EXAMPLES = 'apps/private/examples';
-export const REQUIRED_DIRECTORIES = [CONTRACT.slice(0, -1), HOSTING, EXAMPLES, ...RECIPES.map(n => `apps/private/recipes/${n}`)];
+export const REQUIRED_DIRECTORIES = [
+  CONTRACT.slice(0, -1),
+  HOSTING,
+  EXAMPLES,
+  ...RECIPES.map(n => `apps/private/recipes/${n}`),
+  ...CONNECTOR_RECIPES.map(n => `apps/private/recipes/${n}`),
+];
 export const REQUIRED_FILES = [
-  'manifest.json', 'llms.txt',
+  'manifest.json', 'llms.txt', 'apps/private/README.md', 'tools/sku-diff.mjs', 'tools/lib/sku-diff.mjs',
   `${HOSTING}/README.md`, `${HOSTING}/index.json`,
   `${EXAMPLES}/inventory-fulfillment-e2e/index.mjs`,
   `${EXAMPLES}/inventory-fulfillment-e2e/test/inventory-fulfillment-e2e.test.mjs`,
+  ...CONNECTOR_RECIPES.flatMap(n => ['README.md', 'tot-app.json', 'meta.json', 'PIN.json', 'index.mjs'].map(f => `apps/private/recipes/${n}/${f}`)),
   ...['tot-app.schema.json', 'scopes.json', 'forbidden-scopes.json', 'error-codes.json', 'openapi.yaml', 'asyncapi.yaml'].map(n => CONTRACT + n),
   ...['attributions', 'catalog_products', 'compliance_audit_events', 'inventory_movements', 'order_lines', 'orders_financial', 'purchase_orders', 'refunds', 'settlements', 'stocktakes'].map(n => `${CONTRACT}export-schemas/${n}.schema.json`),
   ...RECIPES.flatMap(n => ['README.md', 'package.json', 'tot-app.json', 'meta.json', 'index.mjs', 'runtime.mjs', 'demo.mjs', 'fixtures/scenario.json', 'test/support/demo.mjs', 'test/flow.test.mjs', 'test/security.test.mjs', ...['api.js', 'auth.js', 'encoding.js', 'errors.js', 'http-signature.js', 'index.d.ts', 'index.js', 'metadata.js', 'rate-limit.js', 'retry.js', 'structured-fields.js', 'webhook.js'].map(f => `vendor/connector-kit/${f}`)].map(f => `apps/private/recipes/${n}/${f}`)),
@@ -146,21 +154,36 @@ const reserved = host => /(?:^|\.)(?:example\.(?:com|net|org)|example|invalid|te
 const schemaFile = name => name.startsWith(CONTRACT) && !/\/(?:examples|fixtures)\//.test(name) && name.endsWith('.json');
 const isHosting = name => name.startsWith(`${HOSTING}/`);
 const isExample = name => name.startsWith(`${EXAMPLES}/`);
-const isHostingOrExample = name => isHosting(name) || isExample(name);
+const isConnectorRecipe = name => CONNECTOR_RECIPES.some(r => name.startsWith(`apps/private/recipes/${r}/`));
+const isToolOrPrivateReadme = name => name === 'apps/private/README.md' || name === 'tools/sku-diff.mjs' || name === 'tools/lib/sku-diff.mjs';
+const isExtendedDocOrExample = name => isHosting(name) || isExample(name) || isConnectorRecipe(name) || isToolOrPrivateReadme(name);
 const CARRIER_TRACKING_HOSTS = new Set([
   'www.ups.com', 'www.fedex.com', 'tools.usps.com', 'www.dhl.com', 'www.ontrac.com',
   'www.gls-us.com', 'www.lso.com', 'www.speedeedelivery.com', 'www.statovernight.com', 'www.bettertrucks.com',
 ]);
-const HOSTING_DOC_SUFFIXES = ['workers.dev', 'a.run.app', 'iam.gserviceaccount.com', 'azurecontainerapps.io', 'azurewebsites.net', 'trycloudflare.com', 'devtunnels.ms', 'ngrok-free.app', 'fly.io'];
+// Exact documented placeholder templates in hosting guides only — never wildcard cloud suffixes.
+const HOSTING_PLACEHOLDER_HOSTS = new Set([
+  'tot-private-app-connector.<subd>.workers.dev',
+  'tot-private-app-connector-<hash>-uc.a.run.app',
+  'tot-private-app-connector.<env>.eastus.azurecontainerapps.io',
+  '<app>.azurewebsites.net',
+  '<random-words>.trycloudflare.com',
+  '<id>-8787.<region>.devtunnels.ms',
+  '<id>.ngrok-free.app',
+  'fly.io',
+]);
+const HOSTING_PLACEHOLDER_EMAILS = new Set([
+  'tot-reconciler@<project-id>.iam.gserviceaccount.com',
+]);
 const EXAMPLE_CODE_MEMBERS = new Set(['deps.store', 'cfg.app', 'body.app', 'wms.local', 'stamps.com']);
 const pathIs = (actual, ...expected) => actual.length === expected.length && actual.every((part, i) => part === expected[i]);
 function allowedOrigin(name, leaf, host, url) {
-  if (isHostingOrExample(name)) {
+  if (isExtendedDocOrExample(name)) {
     if (host === 'storefront.tokenoftrust.store' || host === 'storefront.tokenoftrust.com' || host === 'tokenoftrust.store') return true;
     if (/^(?:\{tenant\}|<tenant>|acme|tot-preview)\.tokenoftrust\.store$/.test(host)) return true;
     if (host === '127.0.0.1' || host === '[::1]' || host === '…') return true;
     if (CARRIER_TRACKING_HOSTS.has(host)) return true;
-    if (isHosting(name) && HOSTING_DOC_SUFFIXES.some(suffix => host === suffix || host.endsWith(`.${suffix}`))) return true;
+    if (isHosting(name) && HOSTING_PLACEHOLDER_HOSTS.has(host)) return true;
     if (isExample(name) && !url.includes('://') && EXAMPLE_CODE_MEMBERS.has(host)) return true;
     if (isExample(name) && host === 'wms.local' && url === 'http://wms.local') return true;
     return false;
@@ -205,7 +228,7 @@ export function scanText(name, text) {
     for (const [code, re] of PATTERNS) {
       re.lastIndex = 0;
       for (const m of value.matchAll(re)) {
-        if (code === 'INTERNAL_ROUTE' && isHostingOrExample(name) && /^\/api\/apps\/admin\/(?:test-orders|candidates)(?:\/|\b)/i.test(value.slice(m.index))) continue;
+        if (code === 'INTERNAL_ROUTE' && isExtendedDocOrExample(name) && /^\/api\/apps\/admin\/(?:test-orders|candidates(?:\/decide)?)(?:\/|\b)/i.test(value.slice(m.index))) continue;
         add(code, base + m.index);
       }
     }
@@ -219,9 +242,10 @@ export function scanText(name, text) {
       if (host.startsWith('<') && host.endsWith('>')) continue;
       if (!reserved(host) && !allowedOrigin(name, leaf || sourceLeaf(base + m.index), host, url)) add('NON_EXAMPLE_DOMAIN', base + m.index);
     }
-    for (const m of value.matchAll(/\b[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@([A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,})\b/gi)) {
+    for (const m of value.matchAll(/\b[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@([A-Z0-9<>-]+(?:\.[A-Z0-9<>-]+)*\.[A-Z]{2,})\b/gi)) {
+      const email = m[0].toLowerCase();
       const emailHost = m[1].toLowerCase();
-      if (!reserved(emailHost) && !(isHosting(name) && HOSTING_DOC_SUFFIXES.some(suffix => emailHost === suffix || emailHost.endsWith(`.${suffix}`)))) add('PII', base + m.index);
+      if (!reserved(emailHost) && !(isHosting(name) && HOSTING_PLACEHOLDER_EMAILS.has(email))) add('PII', base + m.index);
     }
     for (const m of value.matchAll(/(?:\+\d[\d ()-]{8,}\d|(?:\(\d{3}\)|\b\d{3})[- .]\d{3}[- .]\d{4}\b)/g)) {
       const digits = m[0].replace(/\D/g, ''); if (!/^1\d{3}55501\d{2}$/.test(digits) && !/^\d{3}55501\d{2}$/.test(digits)) add('PII', base + m.index);
@@ -229,15 +253,17 @@ export function scanText(name, text) {
     // Bare hostnames: known public/private DNS suffixes, excluding code members and filenames.
     for (const m of value.matchAll(/(?:\{tenant\}\.)?(?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|app|store|cloud|co|uk|us|ca|de|fr|ai|xyz|biz|info|edu|gov|internal|local|corp|onion|tech|site|online|shop|email|pro|me|tv|live|agency)(?![\w.-])/gi)) {
       if (spans.some(([a,b]) => m.index >= a && m.index < b)) continue;
-      const host = m[0].toLowerCase(); if (!reserved(host) && !allowedOrigin(name, leaf || sourceLeaf(base + m.index), host, m[0])) add('NON_EXAMPLE_DOMAIN', base + m.index);
+      const host = m[0].toLowerCase();
+      if (isHosting(name) && value.slice(Math.max(0, m.index - 20), m.index).endsWith('<project-id>.') && host === 'iam.gserviceaccount.com') continue;
+      if (!reserved(host) && !allowedOrigin(name, leaf || sourceLeaf(base + m.index), host, m[0])) add('NON_EXAMPLE_DOMAIN', base + m.index);
     }
     for (const m of value.matchAll(/(?:\b(?:SSM parameter|D1 binding|service binding|internal table)\s*[=:]?\s*["'`]?)([A-Z][A-Z0-9_]{3,}|\/[a-z][\w/.-]+)/g)) if (!safeSynthetic(m[1])) add('INTERNAL_RESOURCE', base + m.index);
-    for (const m of value.matchAll(/\b(?:ssm_parameter(?:_name)?|d1_binding|database_name|service_binding|table_name)\s*[=:]\s*["'`]?([\w/.-]+)/gi)) if (!safeSynthetic(m[1]) && !(isHostingOrExample(name) && m[1].startsWith('process.env.'))) add('INTERNAL_RESOURCE', base + m.index);
+    for (const m of value.matchAll(/\b(?:ssm_parameter(?:_name)?|d1_binding|database_name|service_binding|table_name)\s*[=:]\s*["'`]?([\w/.-]+)/gi)) if (!safeSynthetic(m[1]) && !(isExtendedDocOrExample(name) && m[1].startsWith('process.env.'))) add('INTERNAL_RESOURCE', base + m.index);
     for (const m of value.matchAll(/^\s*(?:CLIENT_SECRET|API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|PASSWORD|SECRET)\s*=\s*([^\s#]+)/gm)) if (!safeSynthetic(m[1])) add('CREDENTIAL', base + m.index);
     for (const m of value.matchAll(/\bAuthorization["'`]?\s*[:=]\s*["'`]?Bearer\s+([A-Za-z0-9._~-]{8,})/gi)) if (!safeSynthetic(m[1])) add('CREDENTIAL', base + m.index);
     // Literal assignments in source and .env files; references and runtime-generated keys stay valid.
     for (const m of value.matchAll(/\b(?:client[_-]?secret|api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)\s*[=:]\s*["']([^"'\n]+)["']/gi)) {
-      const checkSafe = isExample(name) ? safeExampleStub : safeSynthetic;
+      const checkSafe = (isExample(name) || isConnectorRecipe(name)) ? safeExampleStub : safeSynthetic;
       if (!checkSafe(m[1])) add('CREDENTIAL', base + m.index);
     }
   }

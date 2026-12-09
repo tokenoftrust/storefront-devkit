@@ -31,7 +31,7 @@ test('inventory-sync-wms manifests declare least-privilege inventory-only vs wit
   assert.equal(pin.kitVersion, '1.3.0');
 });
 
-test('LOCATION_FULFILLABLE_CONFIRM_TENANT fails closed and quarantine bins isolate into non-fulfillable location', () => {
+test('LOCATION_FULFILLABLE_CONFIRM_TENANT fails closed at connector startup and quarantine bins sum before clamping at 0', () => {
   assert.deepEqual(assertFulfillableTenantGuard({ locationFulfillable: '0', tenant: 'example-merchant.test' }), { isFulfillable: false });
   assert.throws(
     () => assertFulfillableTenantGuard({ locationFulfillable: '1', confirmTenant: '', tenant: 'example-merchant.test' }),
@@ -46,20 +46,47 @@ test('LOCATION_FULFILLABLE_CONFIRM_TENANT fails closed and quarantine bins isola
     { isFulfillable: true },
   );
 
+  // Connector factory itself fails closed when locationFulfillable is enabled without exact tenant confirmation.
+  assert.throws(
+    () =>
+      createWmsInventoryConnector({
+        baseUrl: 'https://storefront.tokenoftrust.store',
+        tenant: 'example-merchant.test',
+        accessToken: 'sim-wms-token',
+        locationFulfillable: true,
+        confirmTenant: 'wrong.example.test',
+        fetchImpl: createSimulatedWmsGateway().fetchImpl,
+      }),
+    /LOCATION_FULFILLABLE_CONFIRM_TENANT/,
+  );
+  const confirmedConnector = createWmsInventoryConnector({
+    baseUrl: 'https://storefront.tokenoftrust.store',
+    tenant: 'example-merchant.test',
+    accessToken: 'sim-wms-token',
+    locationFulfillable: true,
+    confirmTenant: 'example-merchant.test',
+    fetchImpl: createSimulatedWmsGateway().fetchImpl,
+  });
+  assert.equal(confirmedConnector.isFulfillable, true);
+
   const qa = resolveQuarantineLocation({ locationId: 'loc-wms-main' });
   assert.equal(qa.locationId, 'loc-wms-main-qa');
   assert.equal(qa.write.isFulfillable, false);
 
+  // Sum before clamping at 0: +5 and -4 yields 1, while net-negative bucket clamps to 0.
   const totals = partitionBinQuantities(
     [
-      { binCode: 'A1-01', quantity: 14 },
+      { binCode: 'A1-01', quantity: 5 },
+      { binCode: 'B2-01', quantity: -4 },
       { binCode: 'qa-hold', quantity: 5 },
-      { binCode: 'DAMAGED', quantity: 2 },
-      { binCode: 'B2-01', quantity: -3 },
+      { binCode: 'DAMAGED', quantity: -2 },
     ],
     ['QA-HOLD', 'DAMAGED'],
   );
-  assert.deepEqual(totals, { sellable: 14, quarantine: 7 });
+  assert.deepEqual(totals, { sellable: 1, quarantine: 3 });
+
+  const clampedZero = partitionBinQuantities([{ binCode: 'A1-01', quantity: 2 }, { binCode: 'B2-01', quantity: -9 }]);
+  assert.deepEqual(clampedZero, { sellable: 0, quarantine: 0 });
 });
 
 test('self-test exercises multi-location upsert, CAS reconciliation recovery, 7 WMS movement reasons, and threshold transitions', async () => {
@@ -149,4 +176,16 @@ test('WMS webhook receiver verifies Ed25519 deliveries and fails closed on wrong
   assert.equal((await receiver.handleRequest(signReq({ ...fixture, id: 'evt_wms_ed_1' }))).status, 202);
   assert.equal((await receiver.handleRequest(signReq({ ...fixture, id: 'evt_wms_exp' }, { created: Math.floor(Date.now() / 1000) - 600 }))).status, 401);
   assert.equal((await receiver.handleRequest(signReq({ ...fixture, id: 'evt_wms_tenant', tenantid: 'other', source: '/tenants/other/storefront' }))).status, 403);
+
+  // with-orders webhook topics route to dedicated order handlers instead of inventory.changed.
+  assert.equal(
+    (await receiver.handleRequest(signReq({ ...fixture, id: 'evt_ord_paid_1', type: 'com.tokenoftrust.storefront.order.paid', data: { id: 'ord_wms_1' } }))).status,
+    202,
+  );
+  assert.equal(connector.syncedOrders.get('ord_wms_1'), 'paid');
+  assert.equal(
+    (await receiver.handleRequest(signReq({ ...fixture, id: 'evt_ord_cancel_1', type: 'com.tokenoftrust.storefront.order.cancelled', data: { id: 'ord_wms_1' } }))).status,
+    202,
+  );
+  assert.equal(connector.syncedOrders.get('ord_wms_1'), 'cancelled');
 });

@@ -13,6 +13,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { ApiClient, ApiError, AuthorizationMetadata, WebhookReceiver } from './vendor/connector-kit/index.js';
 
 const SAMPLE_EVENT = JSON.parse(
@@ -98,19 +99,26 @@ export function resolveQuarantineLocation({
 
 /**
  * Splits WMS bin quantities into sellable vs quarantine totals using `PROVIDER_QUARANTINE_BINS`.
- * Negative bin quantities clamp to `0`.
+ * Sums bin quantities per bucket before clamping at `0` (so +5 and -4 yield 1, not 5).
  */
 export function partitionBinQuantities(bins, quarantineBins = ['QA-HOLD']) {
   const qaSet = new Set(quarantineBins.map((b) => String(b).trim().toUpperCase()).filter(Boolean));
-  let sellable = 0;
-  let quarantine = 0;
+  let sellableSum = 0;
+  let quarantineSum = 0;
   for (const bin of bins) {
+    if (typeof bin.quantity === 'boolean' || bin.quantity === null || bin.quantity === undefined || bin.quantity === '') {
+      continue;
+    }
     const qty = Number(bin.quantity);
-    const clamped = Number.isFinite(qty) && qty > 0 ? Math.floor(qty) : 0;
-    if (qaSet.has(String(bin.binCode ?? '').trim().toUpperCase())) quarantine += clamped;
-    else sellable += clamped;
+    if (!Number.isFinite(qty)) continue;
+    const truncated = Math.trunc(qty);
+    if (qaSet.has(String(bin.binCode ?? '').trim().toUpperCase())) quarantineSum += truncated;
+    else sellableSum += truncated;
   }
-  return { sellable, quarantine };
+  return {
+    sellable: Math.max(0, sellableSum),
+    quarantine: Math.max(0, quarantineSum),
+  };
 }
 
 /**
@@ -153,13 +161,34 @@ function createRequest({ baseUrl, tenant, tenantId, accessToken, auth, fetchImpl
   };
 }
 
-export function createWmsInventoryConnector({ baseUrl, tenant, tenantId, accessToken, auth, fetchImpl = fetch, lowStockThreshold = 5 }) {
+export function createWmsInventoryConnector({
+  baseUrl,
+  tenant,
+  tenantId,
+  accessToken,
+  auth,
+  fetchImpl = fetch,
+  lowStockThreshold = 5,
+  locationFulfillable = false,
+  confirmTenant,
+}) {
+  const store = tenant ?? tenantId;
+  const { isFulfillable } = assertFulfillableTenantGuard({
+    locationFulfillable,
+    confirmTenant,
+    tenant: store,
+  });
   const seenEvents = new Set();
   const lastAvailableBySkuLocation = new Map();
+  const syncedOrders = new Map(); // orderId -> 'paid' | 'cancelled'
+  const catalogRefreshes = [];
 
   const request = createRequest({ baseUrl, tenant, tenantId, accessToken, auth, fetchImpl });
 
   return {
+    isFulfillable,
+    syncedOrders,
+    catalogRefreshes,
     upsertLocation(locationId, locationWrite) {
       return request('PUT', `/inventory/locations/${encodeURIComponent(locationId)}`, { body: locationWrite });
     },
@@ -247,12 +276,43 @@ export function createWmsInventoryConnector({ baseUrl, tenant, tenantId, accessT
         transition,
       };
     },
+
+    /** Idempotently records a paid order for opt-in `with-orders` WMS forwarding. */
+    handleOrderPaidWebhook(event) {
+      if (seenEvents.has(event.id)) return { duplicate: true, orderId: null, action: null };
+      seenEvents.add(event.id);
+      const orderId = event.data?.id ?? event.data?.orderId;
+      if (!orderId) return { duplicate: false, orderId: null, action: 'ignored' };
+      if (syncedOrders.get(orderId) === 'cancelled') {
+        return { duplicate: false, orderId, action: 'skipped_already_cancelled' };
+      }
+      syncedOrders.set(orderId, 'paid');
+      return { duplicate: false, orderId, action: 'sync_online_sale' };
+    },
+
+    /** Idempotently records a cancelled order for opt-in `with-orders` WMS cancellation. */
+    handleOrderCancelledWebhook(event) {
+      if (seenEvents.has(event.id)) return { duplicate: true, orderId: null, action: null };
+      seenEvents.add(event.id);
+      const orderId = event.data?.id ?? event.data?.orderId;
+      if (!orderId) return { duplicate: false, orderId: null, action: 'ignored' };
+      syncedOrders.set(orderId, 'cancelled');
+      return { duplicate: false, orderId, action: 'cancel_online_sale' };
+    },
+
+    /** Marks the cached catalog SKU set stale on `catalog.product.updated`. */
+    handleCatalogUpdatedWebhook(event) {
+      if (seenEvents.has(event.id)) return { duplicate: true, action: null };
+      seenEvents.add(event.id);
+      catalogRefreshes.push(event.id);
+      return { duplicate: false, action: 'refresh_catalog_skus' };
+    },
   };
 }
 
 /**
  * Verifies a delivery (body digest, RFC 9421 signature, replay guard) with the vendored
- * connector-kit `WebhookReceiver`, then hands only verified, first-seen events to the connector.
+ * connector-kit `WebhookReceiver`, then routes verified events by CloudEvent `type`.
  * `endpoint` is the registered `webhooks.endpoint` exactly as written in `tot-app.json`.
  */
 export function createWmsWebhookReceiver({
@@ -274,7 +334,15 @@ export function createWmsWebhookReceiver({
   return {
     handleRequest: (request) =>
       receiver.handleRequest(request, async (event) => {
-        connector.handleInventoryChangedWebhook(event);
+        if (event.type === 'com.tokenoftrust.storefront.order.paid') {
+          connector.handleOrderPaidWebhook(event);
+        } else if (event.type === 'com.tokenoftrust.storefront.order.cancelled') {
+          connector.handleOrderCancelledWebhook(event);
+        } else if (event.type === 'com.tokenoftrust.storefront.catalog.product.updated') {
+          connector.handleCatalogUpdatedWebhook(event);
+        } else {
+          connector.handleInventoryChangedWebhook(event);
+        }
       }),
   };
 }
@@ -513,7 +581,7 @@ export async function runSelfTest() {
   };
 }
 
-if (process.argv.includes('--self-test') || import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv.includes('--self-test') || (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)) {
   const summary = await runSelfTest();
   console.log(JSON.stringify({ event: 'inventory-sync-wms:self-test:passed', ...summary }));
 }

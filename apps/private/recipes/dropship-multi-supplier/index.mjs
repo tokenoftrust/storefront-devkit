@@ -17,6 +17,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { ApiClient, ApiError, AuthorizationMetadata, WebhookReceiver } from './vendor/connector-kit/index.js';
 
 const FIXTURE = JSON.parse(
@@ -68,15 +69,34 @@ export function parseMinStockThreshold(raw = 0) {
   return value;
 }
 
+const MAX_ON_HAND = Number.MAX_SAFE_INTEGER; // OpenAPI v1.8.1 InventoryLevelsWrite.onHand maximum (9007199254740991)
+
 /**
- * Clamps vendor `quantity_available` values strictly `< threshold` (as well as negative or
- * non-finite values) to `0`.
+ * Parses a vendor quantity fail-closed: rejects booleans, non-numeric strings, non-finite values,
+ * and values exceeding the contract maximum (`MAX_SAFE_INTEGER`). Negative finite values clamp to `0`.
+ */
+export function parseVendorQuantity(raw) {
+  if (typeof raw === 'boolean' || raw === null || raw === undefined) {
+    throw new RangeError(`Invalid vendor quantity: expected a finite number, got ${typeof raw}`);
+  }
+  if (typeof raw === 'string' && raw.trim() === '') {
+    throw new RangeError('Invalid vendor quantity: empty string');
+  }
+  const qty = Number(raw);
+  if (!Number.isFinite(qty) || qty > MAX_ON_HAND) {
+    throw new RangeError(`Invalid vendor quantity: out of range (${String(raw)})`);
+  }
+  if (qty <= 0) return 0;
+  return Math.floor(qty);
+}
+
+/**
+ * Clamps vendor `quantity_available` values strictly `< threshold` (and negative finite values) to `0`.
+ * Fails closed on booleans, non-numeric strings, non-finite numbers, or values > contract maximum.
  */
 export function clampVendorStock(quantityAvailable, threshold = 0) {
   const minThreshold = parseMinStockThreshold(threshold);
-  const qty = Number(quantityAvailable);
-  if (!Number.isFinite(qty) || qty < 0) return 0;
-  const floored = Math.floor(qty);
+  const floored = parseVendorQuantity(quantityAvailable);
   return floored < minThreshold ? 0 : floored;
 }
 
@@ -95,32 +115,46 @@ export function buildVendorLocationWrite({ name, stockFulfillable = false, statu
 }
 
 /**
- * Aggregates supplier stock into Storefront `PUT /inventory/levels` items in either:
+ * Aggregates supplier stock into Storefront v1.8.1 `PUT /inventory/levels` items (`sku`, `locationId`,
+ * `onHand`, `observedAt`) in either:
  * - Single-location mode (`stockLocationId` set): sums supplier counts per SKU first, then applies
- *   `minStockThreshold` to the combined total (SKUs in `catalogSkus` absent from all suppliers go to `0`).
+ *   `minStockThreshold` to the combined total. Only previously-managed SKUs (`managedSkus`) absent
+ *   from all suppliers are zeroed — unmanaged store catalog SKUs are never overwritten with `0`.
  * - Per-vendor mode (`vendorLocationPrefix` set): emits one `(sku, <prefix><vendorId>)` entry per
  *   supplier and applies `minStockThreshold` to each supplier independently.
  */
 export function aggregateVendorStock({
   vendorFeeds,
-  catalogSkus = [],
+  managedSkus = [],
+  catalogSkus = null,
   stockLocationId = null,
   vendorLocationPrefix = null,
   minStockThreshold = 0,
+  observedAt = new Date().toISOString(),
 }) {
   const threshold = parseMinStockThreshold(minStockThreshold);
   if (Boolean(stockLocationId) === Boolean(vendorLocationPrefix)) {
     throw new Error('Specify exactly one of stockLocationId or vendorLocationPrefix');
   }
+  if (typeof observedAt !== 'string' || Number.isNaN(Date.parse(observedAt))) {
+    throw new RangeError('Invalid observedAt: expected an ISO-8601 UTC timestamp');
+  }
+  const catalogSet = Array.isArray(catalogSkus) ? new Set(catalogSkus) : null;
 
   if (stockLocationId) {
     const totals = new Map();
-    for (const sku of catalogSkus) totals.set(sku, 0);
+    for (const sku of managedSkus) {
+      if (!catalogSet || catalogSet.has(sku)) totals.set(sku, 0);
+    }
     for (const feed of vendorFeeds) {
       for (const [sku, rawQty] of Object.entries(feed.quantities ?? {})) {
-        const qty = Number(rawQty);
-        const safeQty = Number.isFinite(qty) && qty > 0 ? Math.floor(qty) : 0;
-        totals.set(sku, (totals.get(sku) ?? 0) + safeQty);
+        if (catalogSet && !catalogSet.has(sku)) continue;
+        const safeQty = parseVendorQuantity(rawQty);
+        const nextTotal = (totals.get(sku) ?? 0) + safeQty;
+        if (!Number.isSafeInteger(nextTotal) || nextTotal > MAX_ON_HAND) {
+          throw new RangeError(`Aggregated quantity for SKU "${sku}" exceeds contract maximum`);
+        }
+        totals.set(sku, nextTotal);
       }
     }
     return [...totals.entries()]
@@ -129,18 +163,24 @@ export function aggregateVendorStock({
         sku,
         locationId: stockLocationId,
         onHand: clampVendorStock(sum, threshold),
+        observedAt,
       }));
   }
 
   const items = [];
   for (const feed of vendorFeeds) {
     const locationId = `${vendorLocationPrefix}${feed.vendorId}`;
-    const skus = new Set([...catalogSkus, ...Object.keys(feed.quantities ?? {})]);
+    const skus = new Set([
+      ...managedSkus.filter((sku) => !catalogSet || catalogSet.has(sku)),
+      ...Object.keys(feed.quantities ?? {}).filter((sku) => !catalogSet || catalogSet.has(sku)),
+    ]);
     for (const sku of [...skus].sort()) {
+      const rawQty = Object.prototype.hasOwnProperty.call(feed.quantities ?? {}, sku) ? feed.quantities[sku] : 0;
       items.push({
         sku,
         locationId,
-        onHand: clampVendorStock(feed.quantities?.[sku] ?? 0, threshold),
+        onHand: clampVendorStock(rawQty, threshold),
+        observedAt,
       });
     }
   }
@@ -413,8 +453,8 @@ export async function runSelfTest() {
     lines: [{ sku: 'GLASS-RIG-MINI', quantity: 2 }],
     carrier: 'UPS',
     service: 'GROUND',
-    trackingNumber: '1ZDUO000000000001',
-    trackingUrl: 'https://www.ups.com/track?tracknum=1ZDUO000000000001',
+    trackingNumber: 'EXAMPLE-DUO-0001',
+    trackingUrl: 'https://www.ups.com/track?tracknum=EXAMPLE-DUO-0001',
   });
   assert.equal(partialShipment.status, 200);
   assert.equal(partialShipment.body.complete, false);
@@ -455,7 +495,7 @@ export async function runSelfTest() {
   };
 }
 
-if (process.argv.includes('--self-test') || import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv.includes('--self-test') || (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)) {
   const summary = await runSelfTest();
   console.log(JSON.stringify({ event: 'dropship-multi-supplier:self-test:passed', ...summary }));
 }

@@ -53,16 +53,16 @@ test('public opt-out helper sanitizes authentication and transport exceptions', 
   }
 });
 
-test('order.paid hydrates order + consent without contact PII and emits order_completed when email-subscribed', async () => {
+test('order.paid hydrates order (data.id, lineItems, 3-char ISO subdivision) + consent without contact PII and emits order_completed', async () => {
   const order = {
-    orderId: 'ord_paid_1',
+    id: 'ord_paid_1',
     customerHash: 'a'.repeat(64),
     currency: 'USD',
     subtotal: 2500,
     total: 2750,
-    items: [{ sku: 'SKU-1', quantity: 1 }],
+    lineItems: [{ sku: 'SKU-1', quantity: 1 }],
     verifiedAdultAttested: true,
-    shippingStateCode: 'MN',
+    shippingStateCode: 'ENG',
   };
   const h = await harness({
     transport: async (u) => {
@@ -72,7 +72,7 @@ test('order.paid hydrates order + consent without contact PII and emits order_co
     },
   });
   h.event.type = 'com.tokenoftrust.storefront.order.paid';
-  h.event.data = { orderId: 'ord_paid_1' };
+  h.event.data = { id: 'ord_paid_1' };
   assert.equal((await h.connector.receive(await h.signed())).status, 202);
   assert.equal(sent(h).length, 1);
   assert.deepEqual(sent(h)[0].body, {
@@ -84,23 +84,36 @@ test('order.paid hydrates order + consent without contact PII and emits order_co
     total: 2750,
     items: [{ sku: 'SKU-1', quantity: 1 }],
     verifiedAdultAttested: true,
-    shippingStateCode: 'MN',
+    shippingStateCode: 'ENG',
   });
   assert.ok(h.calls.every(c => !c.url.endsWith('/marketing-contact')));
 });
 
-test('signed resumeUrl validation, HMAC-SHA256 email blind index, opt-out reason map, and v1.8.1 manifest/PIN', () => {
-  const validUrl = 'https://store.example.com/api/commerce/checkout-resume?token=v1.chk_123.1900000000.mac_abc123';
+test('signed resumeUrl validation enforces exact v1.<checkoutId>.<exp>.<64-hex-mac> grammar and rejects fragments and exp<=0', () => {
+  const mac64 = 'a'.repeat(64);
+  const validUrl = `https://store.example.com/api/commerce/checkout-resume?token=v1.chk:123.1900000000.${mac64}`;
   assert.equal(
-    validateSignedResumeUrl({ resumeUrl: validUrl, storefrontOrigin: 'https://store.example.com', checkoutId: 'chk_123' }),
+    validateSignedResumeUrl({ resumeUrl: validUrl, storefrontOrigin: 'https://store.example.com', checkoutId: 'chk:123' }),
     validUrl,
   );
   assert.equal(
-    validateSignedResumeUrl({ resumeUrl: validUrl, storefrontOrigin: 'https://other.example.com', checkoutId: 'chk_123' }),
+    validateSignedResumeUrl({ resumeUrl: `${validUrl}#email=person@example.com`, storefrontOrigin: 'https://store.example.com', checkoutId: 'chk:123' }),
     null,
   );
   assert.equal(
-    validateSignedResumeUrl({ resumeUrl: `${validUrl}&email=person@example.com`, storefrontOrigin: 'https://store.example.com', checkoutId: 'chk_123' }),
+    validateSignedResumeUrl({ resumeUrl: `https://store.example.com/api/commerce/checkout-resume?token=v1.chk:123.0.${mac64}`, storefrontOrigin: 'https://store.example.com', checkoutId: 'chk:123' }),
+    null,
+  );
+  assert.equal(
+    validateSignedResumeUrl({ resumeUrl: 'https://store.example.com/api/commerce/checkout-resume?token=v1.chk_123.1900000000.shortmac', storefrontOrigin: 'https://store.example.com', checkoutId: 'chk_123' }),
+    null,
+  );
+  assert.equal(
+    validateSignedResumeUrl({ resumeUrl: validUrl, storefrontOrigin: 'https://other.example.com', checkoutId: 'chk:123' }),
+    null,
+  );
+  assert.equal(
+    validateSignedResumeUrl({ resumeUrl: `${validUrl}&email=person@example.com`, storefrontOrigin: 'https://store.example.com', checkoutId: 'chk:123' }),
     null,
   );
   assert.equal(
@@ -126,4 +139,30 @@ test('signed resumeUrl validation, HMAC-SHA256 email blind index, opt-out reason
   assert.ok(manifest.webhooks.topics.includes('order.paid'));
   const pin = JSON.parse(readFileSync(new URL('../PIN.json', import.meta.url), 'utf8'));
   assert.equal(pin.contractVersion, '1.8.1');
+});
+
+test('blind-index startup guard and email-resolved recordOptOut map provider events without storing plaintext email', async () => {
+  await assert.rejects(harness({ config: { blindIndexKey: 'EXAMPLE_SHORT_KEY' } }));
+
+  const syntheticKey = 'EXAMPLE_BLIND_INDEX_KEY_32_CHARS_MIN';
+  const h = await harness({ config: { blindIndexKey: syntheticKey } });
+  // Contact upsert via checkout.abandoned populates the blind index automatically.
+  assert.equal((await h.connector.receive(h.delivery)).status, 202);
+  h.connector.indexEmail('Person@Example.COM', h.fixture.data.customerHash);
+
+  const before = h.calls.length;
+  await h.connector.recordOptOut({
+    email: '  person@example.com ',
+    channel: 'email',
+    reason: 'hardBounce',
+    occurredAt: '2026-11-29T12:00:00Z',
+    providerEventId: 'esp_evt_1',
+  });
+  assert.equal(h.calls.length, before + 1);
+  assert.ok(h.calls.at(-1).url.endsWith(`/customers/${h.fixture.data.customerHash}/marketing-opt-out`));
+  assert.deepEqual(h.calls.at(-1).body, {
+    channel: 'email',
+    reason: 'hard_bounce',
+    occurredAt: '2026-11-29T12:00:00Z',
+  });
 });
