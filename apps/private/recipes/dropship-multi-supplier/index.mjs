@@ -53,6 +53,101 @@ export function deriveIdempotencyKey(prefix, payload) {
 }
 
 /**
+ * Validates `DUOPLANE_MIN_STOCK_THRESHOLD` fail-closed: must be a non-negative safe integer.
+ */
+export function parseMinStockThreshold(raw = 0) {
+  if (raw === '' || raw === null || raw === undefined) return 0;
+  const str = String(raw).trim();
+  if (!/^\d+$/.test(str)) {
+    throw new RangeError(`Invalid DUOPLANE_MIN_STOCK_THRESHOLD: expected a non-negative integer, got "${str}"`);
+  }
+  const value = Number(str);
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError(`Invalid DUOPLANE_MIN_STOCK_THRESHOLD: ${str}`);
+  }
+  return value;
+}
+
+/**
+ * Clamps vendor `quantity_available` values strictly `< threshold` (as well as negative or
+ * non-finite values) to `0`.
+ */
+export function clampVendorStock(quantityAvailable, threshold = 0) {
+  const minThreshold = parseMinStockThreshold(threshold);
+  const qty = Number(quantityAvailable);
+  if (!Number.isFinite(qty) || qty < 0) return 0;
+  const floored = Math.floor(qty);
+  return floored < minThreshold ? 0 : floored;
+}
+
+/**
+ * Builds the `PUT /inventory/locations/{locationId}` write body according to
+ * `DUOPLANE_STOCK_FULFILLABLE` (`1` -> fulfillable `warehouse`, `0` -> non-fulfillable `dropship_vendor`).
+ */
+export function buildVendorLocationWrite({ name, stockFulfillable = false, status = 'active' }) {
+  const isFulfillable = stockFulfillable === true || stockFulfillable === '1' || stockFulfillable === 1;
+  return {
+    name,
+    kind: isFulfillable ? 'warehouse' : 'dropship_vendor',
+    isFulfillable,
+    status,
+  };
+}
+
+/**
+ * Aggregates supplier stock into Storefront `PUT /inventory/levels` items in either:
+ * - Single-location mode (`stockLocationId` set): sums supplier counts per SKU first, then applies
+ *   `minStockThreshold` to the combined total (SKUs in `catalogSkus` absent from all suppliers go to `0`).
+ * - Per-vendor mode (`vendorLocationPrefix` set): emits one `(sku, <prefix><vendorId>)` entry per
+ *   supplier and applies `minStockThreshold` to each supplier independently.
+ */
+export function aggregateVendorStock({
+  vendorFeeds,
+  catalogSkus = [],
+  stockLocationId = null,
+  vendorLocationPrefix = null,
+  minStockThreshold = 0,
+}) {
+  const threshold = parseMinStockThreshold(minStockThreshold);
+  if (Boolean(stockLocationId) === Boolean(vendorLocationPrefix)) {
+    throw new Error('Specify exactly one of stockLocationId or vendorLocationPrefix');
+  }
+
+  if (stockLocationId) {
+    const totals = new Map();
+    for (const sku of catalogSkus) totals.set(sku, 0);
+    for (const feed of vendorFeeds) {
+      for (const [sku, rawQty] of Object.entries(feed.quantities ?? {})) {
+        const qty = Number(rawQty);
+        const safeQty = Number.isFinite(qty) && qty > 0 ? Math.floor(qty) : 0;
+        totals.set(sku, (totals.get(sku) ?? 0) + safeQty);
+      }
+    }
+    return [...totals.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([sku, sum]) => ({
+        sku,
+        locationId: stockLocationId,
+        onHand: clampVendorStock(sum, threshold),
+      }));
+  }
+
+  const items = [];
+  for (const feed of vendorFeeds) {
+    const locationId = `${vendorLocationPrefix}${feed.vendorId}`;
+    const skus = new Set([...catalogSkus, ...Object.keys(feed.quantities ?? {})]);
+    for (const sku of [...skus].sort()) {
+      items.push({
+        sku,
+        locationId,
+        onHand: clampVendorStock(feed.quantities?.[sku] ?? 0, threshold),
+      });
+    }
+  }
+  return items;
+}
+
+/**
  * Stone 2 contract planner: partitions cart lines across distinct `(appInstallId, locationId)`
  * processor bindings so each vendor/3PL receives its own scoped assignment.
  */

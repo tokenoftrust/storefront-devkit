@@ -69,13 +69,26 @@ over the contract.
 
 | Asset | Archetype | Scopes | What it shows |
 |---|---|---|---|
+| [`examples/connector-starter/`](./examples/connector-starter/) | Multi-archetype starter | varies per archetype | Runnable starter for `inventory-sync`, `label-station`, and `dropship` with vendored `connector-kit`, `doctor`, `order`, `stage-candidate`, and offline conformance parity. |
 | [`examples/inventory-fulfillment-e2e/`](./examples/inventory-fulfillment-e2e/) | End-to-end API test | `catalog:read`, `inventory:read`, `inventory:write`, `orders:read-minimal`, `reports:read` | Location registration (`GET/PUT /inventory/locations/{locationId}`), stock reads (`GET /inventory`), idempotent movement writes (`POST /inventory/movements`), and self-serve preview order verification (`POST /api/apps/admin/test-orders`). |
 | [`examples/python-webhook-verifier/`](./examples/python-webhook-verifier/) | Python 3.11+ reference (stdlib only, not published) | none (offline) | RFC 9421 + RFC 9530 `Content-Digest` webhook verification with replay guard and tenant checks, and `private_key_jwt` client assertions for `POST /api/apps/oauth/token`; unit-tested against Node-signed fixtures. |
-| [`recipes/inventory-sync-wms/`](./recipes/inventory-sync-wms/) | Multi-Location WMS Connector | `catalog:read`, `inventory:read`, `inventory:write` | Multi-location upsert, `PUT /inventory/levels` CAS reconciliation (`expectedVersion` + `409 version_conflict` recovery), batch WMS `POST /inventory/movements` across all 7 reason codes, `inventory.changed` threshold transitions (`low_stock`, `out_of_stock`, `back_in_stock`), and `private_key_jwt` candidate staging. |
-| [`recipes/fulfillment-label-station/`](./recipes/fulfillment-label-station/) | Shipping & Label Station Connector | `orders:read-minimal`, `orders:read-recipient`, `orders:webhook`, `fulfillment:process` | Assignment webhooks and reconciliation, recipient hydration (`GET /fulfillment/orders/{orderId}/recipient`), PACT & `adultSignature` carrier validation via `GET /fulfillment/carriers` (USPS on a PACT store is absent from `allowedCarriers` and refused `409 carrier-prohibited`), 1:N split cartons (`POST /fulfillment/assignments/{assignmentId}/shipments`), and whole-order `label-voided` recovery. |
-| [`recipes/dropship-multi-supplier/`](./recipes/dropship-multi-supplier/) | 3PL & Multi-Supplier Routing Connector | `orders:read-minimal`, `orders:read-recipient`, `orders:webhook`, `fulfillment:process`, `inventory:read`, `inventory:write` | **Stone 1 (Live):** Location-keyed processor coexistence `(tenant_id, stage, location_id)`, partial line shipments emitting `order.partially_fulfilled` → `order.fulfilled`, and `POST /fulfillment/assignments/{assignmentId}/exceptions` (`backordered`, `cannot_fulfill`, `address_undeliverable`). **Stone 2 (Contract Locked):** Multi-supplier cart auto-split across distinct `(appInstallId, locationId)` pairs. |
-| [`recipes/accounting-erp-sync/`](./recipes/accounting-erp-sync/) | Accounting & ERP Invoice Sync Connector | `orders:read-minimal`, `orders:webhook`, `orders:write-accounting-ref` | Verified `order.invoiced` and `invoice.settled` CloudEvent ingestion, `Order.invoice` hydration (`GET /orders/{id}`), plug-in ERP invoice & settlement adapters for **QuickBooks Online (`QBO`)**, **Xero (`XERO`)**, and **NetSuite (`NS`)**, and idempotent `externalAccountingRef` writeback (`POST /orders/{id}/accounting-ref` with `200` replay and `409` conflict handling). |
+| [`recipes/inventory-sync-wms/`](./recipes/inventory-sync-wms/) | Multi-Location WMS Connector | `catalog:read`, `inventory:read`, `inventory:write`, `reports:read` (optional `with-orders`: `+orders:webhook`) | Default inventory-only vs `with-orders` manifests, `LOCATION_FULFILLABLE_CONFIRM_TENANT` fail-closed guard, `QUARANTINE_LOCATION_ID` / quarantine bin isolation, `PUT /inventory/levels` CAS reconciliation, batch WMS `POST /inventory/movements`, EOM reports, and `inventory.changed` threshold transitions. |
+| [`recipes/fulfillment-label-station/`](./recipes/fulfillment-label-station/) | Shipping & Label Station Connector | `orders:read-minimal`, `orders:read-recipient`, `orders:webhook`, `fulfillment:process`, `catalog:read` (dual-app OMS: `oms/tot-app.json` without `fulfillment:process`) | Dual-app OMS coexistence (`SHIPSTATION_OMS_ONLY=1` + `SHIPSTATION_OMS_SOURCE=orders` next to a dedicated label station), `displayOrderNumber`, line `weightGrams`, `fulfillment.label.voided`, `order.cancelled`, truthful PACT `adultSignature` attestation, live `GET /fulfillment/carriers` + `CARRIER_TRACKING_HOSTS` allowlist, 1:N split cartons, and whole-order shipment evidence. |
+| [`recipes/dropship-multi-supplier/`](./recipes/dropship-multi-supplier/) | 3PL & Multi-Supplier Routing Connector | `orders:read-minimal`, `orders:read-recipient`, `orders:webhook`, `fulfillment:process`, `inventory:read`, `inventory:write` (Day-1 `inventory-only`: `inventory:read`, `inventory:write`, `catalog:read`) | Day-1 inventory-only mode (`DUOPLANE_INVENTORY_ONLY=1`, `DUOPLANE_MIN_STOCK_THRESHOLD` `<N -> 0` clamping, `DUOPLANE_STOCK_FULFILLABLE`, single-location vs per-vendor prefix), Stone 1 location-keyed processor coexistence `(tenant_id, stage, location_id)`, partial line shipments (`order.partially_fulfilled` → `order.fulfilled`), line exceptions, and Stone 2 multi-supplier cart auto-split. |
+| [`recipes/marketing-esp-sync/`](./recipes/marketing-esp-sync/) | Marketing ESP Consent & Recovery Sync | `orders:read-minimal`, `orders:webhook`, `catalog:read`, `customers:read-minimal`, `customers:read-marketing-contact`, `customers:write-marketing-consent` | Email-only ESP contract (`order.paid` → `order_completed`, signed `resumeUrl` validation against `TOT_STOREFRONT_ORIGIN`, keyed HMAC-SHA256 blind-index opt-out webhook via `BREVO_BLIND_INDEX_KEY`, `BREVO_SHIPPING_EMAIL=0` default) plus gated SMS recovery and consent suppression. |
+| [`recipes/accounting-erp-sync/`](./recipes/accounting-erp-sync/) | Accounting & ERP Invoice Sync Connector | `orders:read-minimal`, `orders:webhook`, `orders:write-accounting-ref` | Verified `order.invoiced` and `invoice.settled` CloudEvent ingestion, `Order.invoice` hydration (`GET /orders/{id}`), ERP adapters (`QBO`, `XERO`, `NS`), and idempotent `externalAccountingRef` writeback (`POST /orders/{id}/accounting-ref`). |
+| [`recipes/accounting-gl-close/`](./recipes/accounting-gl-close/) | Accounting GL Close Connector | `accounting:read-ledger`, `accounting:write-ref`, `reports:read` | Financial subledger & processor settlement close (`GET /accounting/entries`, `GET /accounting/settlements`, insert-once `external-ref` writeback, and `settlement.recorded` webhooks). |
+| [`recipes/affiliate-s2s-postback/`](./recipes/affiliate-s2s-postback/) | Affiliate S2S Postback Connector | `orders:webhook`, `attribution:read`, `attribution:write` | Order attribution context reads (`GET /orders/{id}/attribution-context`), commissionable subtotal postbacks, and idempotent attribution writes. |
+| [`recipes/bi-warehouse-export/`](./recipes/bi-warehouse-export/) | BI Warehouse Export Connector | `exports:create`, `exports:read`, `accounting:read-ledger` | Ephemeral dataset export jobs (`POST /exports`), `export.completed` webhook ingestion, SHA-256 digest verification, and resumable warehouse loading. |
+| [`recipes/pos-inventory-sync/`](./recipes/pos-inventory-sync/) | POS Inventory Sync Connector | `catalog:read`, `inventory:read`, `inventory:write` | Multi-store POS stock synchronization (Lightspeed, KORONA, Clover) into per-location mirror ledgers. |
+| [`recipes/odoo-erp-bridge/`](./recipes/odoo-erp-bridge/) | Odoo ERP Coexistence Bridge | `orders:read-minimal`, `orders:webhook`, `inventory:read`, `inventory:write` | Coexistence bridge synchronizing orders and warehouse stock with Odoo 18/19. |
 | [`samples/fulfillment-connector/`](./samples/fulfillment-connector/) | Full HTTP/Worker fulfillment sample | `fulfillment:process`, `orders:read-recipient` | End-to-end webhook verification (Content-Digest, RFC 9421), CloudEvents dedupe, reconciliation, recipient read, simulated label provider, and both `node:http` and Cloudflare Worker entrypoints. |
+
+### Pre-cutover Connector Utilities
+
+| Tool | Purpose |
+|---|---|
+| [`tools/sku-diff.mjs`](../../tools/sku-diff.mjs) | Standalone, zero-secret unmatched-SKU diff CLI comparing a vendor/WMS/dropship SKU export (JSON or CSV) against a Storefront inventory catalog (captured `GET /api/apps/v1/inventory` JSON or live cursor-paginated read), with trim/case-insensitive normalization and `--json` output. |
 
 ## Safety boundary
 
@@ -98,26 +111,26 @@ or the synthetic examples here for local and preview tests.
 
 ## Versioning
 
-This is contract major version 1 (currently **1.4.0**, with 11 V1 scopes in `scopes.json`:
-`catalog:read`, `orders:read-minimal`, `orders:webhook`, `customers:read-minimal`,
-`inventory:read`, `inventory:write`, `reports:read`, `attribution:write`, `widgets:launch`,
-`fulfillment:process`, and `orders:read-recipient`). Version 1.4.0 specifies
-`GET /fulfillment/carriers` (`CarrierCatalog`: `carriers`, the tenant's `allowedCarriers`,
-`pactEnabled`, `adultSignatureRequired`), names the malformed request part in an inventory 400's
-`field`, and answers an undeclared path with JSON 404 `not_found` and an undeclared method with
-JSON 405 `method_not_allowed`, each with `tot-request-id`. Version 1.3.0 adds multi-location
-inventory (`GET/PUT /inventory/locations/{locationId}`), compare-and-swap level reconciliation
-(`PUT /inventory/levels` with `expectedVersion`), batch movement writes with WMS reason codes,
-carrier capability discovery (`GET /fulfillment/carriers` with PACT/adult-signature metadata),
-location-keyed fulfillment assignments with 1:N split shipments
-(`POST /fulfillment/assignments/{assignmentId}/shipments`) and exception reporting
-(`POST /fulfillment/assignments/{assignmentId}/exceptions`), `order.partially_fulfilled` and
-`label-voided` recovery, `private_key_jwt` authentication, and self-serve preview order testing
-(`POST /api/apps/admin/test-orders`) plus production candidate staging
-(`POST /api/apps/admin/candidates`). `contractVersion: "1"` in a manifest and
-`dataschemaversion: "1"` in a CloudEvent pin that line. Additive compatible changes are minor;
-removing or narrowing a field or changing a scope meaning requires a new major line. Do not fork
-scope strings, event names, widget placements, or the forbidden-scope list.
+This is contract major version 1 (currently **1.8.1**, tracked in [`contract/sync.json`](./contract/sync.json)
+and vendored with `storefront-connector-kit` **1.3.0**). The V1 catalog in [`contract/scopes.json`](./contract/scopes.json)
+declares 24 least-privilege scopes across catalog, orders, holds, accounting subledger/GL references,
+inventory/locations/stocktakes, purchasing/POs, proposals, reports, attribution, widgets, fulfillment
+processing, consent-gated recipient and marketing-contact reads, marketing opt-outs, and ephemeral
+exports (backed by 10 closed export row schemas in [`contract/export-schemas/`](./contract/export-schemas/)).
+
+Key v1.8.1 surfaces include multi-location inventory (`GET/PUT /inventory/locations/{locationId}`),
+compare-and-swap level reconciliation (`PUT /inventory/levels` with `expectedVersion`), atomic batch
+movement writes, carrier capability discovery (`GET /fulfillment/carriers` with PACT/adult-signature
+metadata and closed `CARRIER_TRACKING_HOSTS`), location-keyed fulfillment assignments with 1:N split
+shipments and exception reporting, `fulfillment.label.voided` and `order.cancelled` webhooks,
+`private_key_jwt` authentication, consent-gated marketing contact/opt-out endpoints, ephemeral BI
+exports, `?fields=` projection support, and self-serve preview testing (`POST /api/apps/admin/test-orders`)
+plus production candidate staging (`POST /api/apps/admin/candidates`).
+
+`contractVersion: "1"` in a manifest and `dataschemaversion: "1"` in a CloudEvent pin that line.
+Additive compatible changes are minor; removing or narrowing a field or changing a scope meaning
+requires a new major line. Do not fork scope strings, event names, widget placements, or the
+forbidden-scope list.
 
 ## Stable links
 

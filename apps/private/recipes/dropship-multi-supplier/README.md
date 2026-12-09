@@ -1,13 +1,52 @@
 # Recipe: 3PL & Multi-Supplier Dropship Routing (`dropship-multi-supplier`)
 
-**Target systems:** Multi-warehouse 3PL routers, dropship supplier portals, and split-fulfillment connectors.
+**Target systems:** Multi-warehouse 3PL routers, dropship supplier portals (e.g., Duoplane), and split-fulfillment connectors.
 
-**Scopes required (`tot-app.json`):** `orders:read-minimal`, `orders:read-recipient`, `orders:webhook`, `fulfillment:process`, `inventory:read`, `inventory:write`
+**Contract pin:** `private-apps@1.8.1` (`connector-kit` `1.3.0`; see [`PIN.json`](./PIN.json)).
+
+**Manifests & Scopes:**
+- **Day-1 inventory-only manifest ([`inventory-only/tot-app.json`](./inventory-only/tot-app.json)):** `inventory:read`, `inventory:write`, `catalog:read` — no order access and no webhooks (`DUOPLANE_INVENTORY_ONLY=1`).
+- **Full dropship (`with-orders`) manifest ([`tot-app.json`](./tot-app.json)):** `orders:read-minimal`, `orders:read-recipient`, `orders:webhook`, `fulfillment:process`, `inventory:read`, `inventory:write` — full PO routing, partial shipments, holds, cancellations, and line exceptions.
 
 This recipe demonstrates how a multi-supplier dropship or 3PL connector integrates with Storefront
-Private Apps v1.3 across both **Stone 1 (Live)** — location-keyed processor coexistence, partial PO
-line shipments, and line-level exceptions — and **Stone 2 (Contract Locked)** — multi-supplier
-single-cart auto-split across distinct `(appInstallId, locationId)` processor pairs.
+Private Apps v1.8.1 across **Day-1 Inventory-Only Sync**, **Stone 1 (Live)** — location-keyed
+processor coexistence, partial PO line shipments, and line-level exceptions — and **Stone 2
+(Contract Locked)** — multi-supplier single-cart auto-split across distinct `(appInstallId, locationId)`
+processor pairs.
+
+---
+
+## Day-1 Inventory-Only Mode (`DUOPLANE_INVENTORY_ONLY=1`)
+
+Merchants adopting dropship inventory sync before routing live purchase orders install the minimal
+inventory-only manifest (`inventory:read`, `inventory:write`, `catalog:read`, zero order access,
+zero webhooks) and run with `DUOPLANE_INVENTORY_ONLY=1`:
+
+| Setting | Default | Behavior |
+|---|---|---|
+| `DUOPLANE_INVENTORY_ONLY` | `0` | `1` runs supplier stock sync only (startup + `VENDOR_STOCK_SECONDS` interval) and skips fulfillment assignment intake, PO creation, and tracking polls. |
+| `DUOPLANE_MIN_STOCK_THRESHOLD` | `0` | Non-negative integer; vendor `quantity_available` strictly `< N` (and negative or malformed values) clamps to `0`. Invalid negative or non-integer values fail closed at startup (`parseMinStockThreshold`). |
+| `DUOPLANE_STOCK_FULFILLABLE` | `0` | `1` registers synced locations with `isFulfillable: true` and `kind: "warehouse"` (Storefront fulfillable location kind); `0` registers non-fulfillable `dropship_vendor` locations (`buildVendorLocationWrite`). |
+| `DUOPLANE_STOCK_LOCATION_ID` | *(unset)* | **Single-location mode:** sums supplier counts per SKU across all vendors first, then applies `DUOPLANE_MIN_STOCK_THRESHOLD` to the total. Catalog SKUs absent from all vendor feeds are written as `0`. Replaces `VENDOR_LOCATION_PREFIX`. |
+| `VENDOR_LOCATION_PREFIX` | *(required unless single-location is set)* | **Per-vendor mode:** declares `<prefix><vendorId>` per supplier and applies `DUOPLANE_MIN_STOCK_THRESHOLD` per supplier independently (`aggregateVendorStock`). |
+
+### Pre-cutover SKU Reconciliation (`tools/sku-diff.mjs`)
+
+Before enabling continuous supplier stock sync on a store, compare the vendor/supplier SKU export
+(JSON or CSV) against the Storefront inventory catalog (`GET /api/apps/v1/inventory`) using the
+generic unmatched-SKU diff tool in [`../../../../tools/sku-diff.mjs`](../../../../tools/sku-diff.mjs):
+
+```bash
+# Offline diff against a captured GET /api/apps/v1/inventory JSON snapshot:
+node tools/sku-diff.mjs --vendor supplier-catalog.csv --vendor-field vendor_sku --storefront storefront-inventory.json --json
+
+# Live cursor-paginated diff (bearer token is never logged):
+TOT_ACCESS_TOKEN="$TOT_APP_TOKEN" node tools/sku-diff.mjs \
+  --vendor supplier-catalog.json \
+  --storefront-url https://storefront.tokenoftrust.store \
+  --tenant "$TENANT" \
+  --case-insensitive
+```
 
 ---
 

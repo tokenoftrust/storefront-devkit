@@ -61,6 +61,84 @@ export function resolveCarrierProfile(carrierInput, catalog = PLATFORM_CARRIER_C
   );
 }
 
+export const CARRIER_TRACKING_HOSTS = Object.freeze(
+  Object.fromEntries(PLATFORM_CARRIER_CATALOG.map((c) => [c.code, Object.freeze([...c.trackingHosts])])),
+);
+
+const CARRIER_TRACKING_URL_TEMPLATES = Object.freeze({
+  UPS: (n) => `https://www.ups.com/track?tracknum=${encodeURIComponent(n)}`,
+  FEDEX: (n) => `https://www.fedex.com/fedextrack/?trknbr=${encodeURIComponent(n)}`,
+  USPS: (n) => `https://tools.usps.com/go/TrackConfirmAction?tLabels=${encodeURIComponent(n)}`,
+  DHL: (n) => `https://www.dhl.com/us-en/home/tracking.html?tracking-id=${encodeURIComponent(n)}`,
+  ONTRAC: (n) => `https://www.ontrac.com/tracking/?number=${encodeURIComponent(n)}`,
+  LSO: (n) => `https://www.lso.com/track-package/?track=${encodeURIComponent(n)}`,
+  BETTER_TRUCKS: (n) => `https://www.bettertrucks.com/tracking?trackingNumber=${encodeURIComponent(n)}`,
+  GLS_US: (n) => `https://www.gls-us.com/tracking?match=${encodeURIComponent(n)}`,
+  SPEE_DEE: (n) => `https://www.speedeedelivery.com/tracking/?tracking=${encodeURIComponent(n)}`,
+  STAT_OVERNIGHT: (n) => `https://www.statovernight.com/track/?tracking=${encodeURIComponent(n)}`,
+});
+
+const ORDER_NUMBER_PATTERN = /^[A-Za-z0-9._-]{1,50}$/;
+
+/**
+ * Selects the merchant-facing order number (`orderNumber ?? displayOrderNumber ?? orderId`)
+ * validated against `^[A-Za-z0-9._-]{1,50}$`, falling back to `orderId`.
+ */
+export function resolveDisplayOrderNumber({ orderNumber, displayOrderNumber, orderId }) {
+  for (const candidate of [orderNumber, displayOrderNumber]) {
+    if (typeof candidate === 'string' && ORDER_NUMBER_PATTERN.test(candidate)) return candidate;
+  }
+  return orderId;
+}
+
+/**
+ * Resolves per-unit line weight in grams using precedence:
+ * 1) explicit SKU weight override (`skuWeightsGrams[sku]`),
+ * 2) Storefront assignment/order line `weightGrams`,
+ * 3) configured default fallback (`defaultWeightGrams`).
+ */
+export function resolveLineWeightGrams({ sku, weightGrams, skuWeightsGrams = {}, defaultWeightGrams = 113 }) {
+  const override = skuWeightsGrams?.[sku];
+  if (Number.isFinite(override) && override > 0) return Math.round(override);
+  if (Number.isFinite(weightGrams) && weightGrams > 0) return Math.round(weightGrams);
+  return defaultWeightGrams;
+}
+
+/**
+ * Validates `trackingUrl` strictly against Storefront's closed `CARRIER_TRACKING_HOSTS` allowlist
+ * (overridable by the live `GET /fulfillment/carriers` response). Any non-HTTPS or third-party URL
+ * is replaced with the carrier's official tracking page.
+ */
+export function sanitizeCarrierTrackingUrl({ carrierCode, trackingNumber, trackingUrl, catalog = PLATFORM_CARRIER_CATALOG }) {
+  const profile = resolveCarrierProfile(carrierCode, catalog);
+  const allowedHosts = new Set(profile?.trackingHosts ?? CARRIER_TRACKING_HOSTS[carrierCode] ?? []);
+  if (typeof trackingUrl === 'string' && trackingUrl.length > 0) {
+    try {
+      const parsed = new URL(trackingUrl);
+      if (parsed.protocol === 'https:' && !parsed.username && !parsed.password && allowedHosts.has(parsed.hostname.toLowerCase())) {
+        return parsed.toString();
+      }
+    } catch {
+      // Fall through to official carrier URL.
+    }
+  }
+  const builder = CARRIER_TRACKING_URL_TEMPLATES[profile?.code ?? carrierCode];
+  return builder && trackingNumber ? builder(trackingNumber) : null;
+}
+
+/**
+ * Truthful PACT adult-signature attestation: returns `"accepted"` ONLY when the label provider's
+ * persisted shipment record explicitly confirms adult signature (`adult_signature` / `true`).
+ * Never fabricates `"accepted"` from order notes or assumptions.
+ */
+export function attestAdultSignature(providerConfirmation) {
+  if (providerConfirmation === true || providerConfirmation === 'adult_signature' || providerConfirmation === 'accepted') {
+    return 'accepted';
+  }
+  if (providerConfirmation === 'refused') return 'refused';
+  return 'absent';
+}
+
 export function deriveIdempotencyKey(prefix, payload) {
   const digest = createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 36);
   return `${prefix}-${digest}`;

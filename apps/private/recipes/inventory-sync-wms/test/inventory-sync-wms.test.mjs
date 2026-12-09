@@ -4,19 +4,62 @@ import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto
 import { readFileSync } from 'node:fs';
 import { StaticSigningKeys } from '../vendor/connector-kit/index.js';
 import {
+  assertFulfillableTenantGuard,
   classifyThresholdTransition,
   createSimulatedWmsGateway,
   createWmsWebhookReceiver,
   createWmsInventoryConnector,
+  partitionBinQuantities,
+  resolveQuarantineLocation,
   runSelfTest,
 } from '../index.mjs';
 
-test('inventory-sync-wms manifest declares least-privilege WMS scopes and private_key_jwt clientAuth', () => {
+test('inventory-sync-wms manifests declare least-privilege inventory-only vs with-orders scopes and PIN.json v1.8.1', () => {
   const manifest = JSON.parse(readFileSync(new URL('../tot-app.json', import.meta.url), 'utf8'));
   assert.equal(manifest.contractVersion, '1');
-  assert.deepEqual(manifest.scopes, ['catalog:read', 'inventory:read', 'inventory:write']);
+  assert.deepEqual(manifest.scopes, ['catalog:read', 'inventory:read', 'inventory:write', 'reports:read']);
+  assert.ok(!manifest.scopes.includes('orders:webhook'));
   assert.equal(manifest.clientAuth.method, 'private_key_jwt');
   assert.match(manifest.clientAuth.jwksUri, /^https:\/\//);
+
+  const withOrders = JSON.parse(readFileSync(new URL('../with-orders/tot-app.json', import.meta.url), 'utf8'));
+  assert.deepEqual(withOrders.scopes, ['catalog:read', 'inventory:read', 'inventory:write', 'orders:webhook', 'reports:read']);
+  assert.deepEqual(withOrders.webhooks.topics, ['catalog.product.updated', 'inventory.changed', 'order.paid', 'order.cancelled']);
+
+  const pin = JSON.parse(readFileSync(new URL('../PIN.json', import.meta.url), 'utf8'));
+  assert.equal(pin.contractVersion, '1.8.1');
+  assert.equal(pin.kitVersion, '1.3.0');
+});
+
+test('LOCATION_FULFILLABLE_CONFIRM_TENANT fails closed and quarantine bins isolate into non-fulfillable location', () => {
+  assert.deepEqual(assertFulfillableTenantGuard({ locationFulfillable: '0', tenant: 'example-merchant.test' }), { isFulfillable: false });
+  assert.throws(
+    () => assertFulfillableTenantGuard({ locationFulfillable: '1', confirmTenant: '', tenant: 'example-merchant.test' }),
+    /LOCATION_FULFILLABLE_CONFIRM_TENANT/,
+  );
+  assert.throws(
+    () => assertFulfillableTenantGuard({ locationFulfillable: '1', confirmTenant: 'other.example.test', tenant: 'example-merchant.test' }),
+    /LOCATION_FULFILLABLE_CONFIRM_TENANT/,
+  );
+  assert.deepEqual(
+    assertFulfillableTenantGuard({ locationFulfillable: '1', confirmTenant: 'example-merchant.test', tenant: 'example-merchant.test' }),
+    { isFulfillable: true },
+  );
+
+  const qa = resolveQuarantineLocation({ locationId: 'loc-wms-main' });
+  assert.equal(qa.locationId, 'loc-wms-main-qa');
+  assert.equal(qa.write.isFulfillable, false);
+
+  const totals = partitionBinQuantities(
+    [
+      { binCode: 'A1-01', quantity: 14 },
+      { binCode: 'qa-hold', quantity: 5 },
+      { binCode: 'DAMAGED', quantity: 2 },
+      { binCode: 'B2-01', quantity: -3 },
+    ],
+    ['QA-HOLD', 'DAMAGED'],
+  );
+  assert.deepEqual(totals, { sellable: 14, quarantine: 7 });
 });
 
 test('self-test exercises multi-location upsert, CAS reconciliation recovery, 7 WMS movement reasons, and threshold transitions', async () => {

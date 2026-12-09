@@ -1,0 +1,6 @@
+{
+  "contract": "private-apps@1.8.1",
+  "contractVersion": "1.8.1",
+  "kit": "storefront-connector-kit",
+  "kitVersion": "1.3.0"
+}

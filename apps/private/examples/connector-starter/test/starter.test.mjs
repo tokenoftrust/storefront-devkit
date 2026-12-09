@@ -86,11 +86,11 @@ test('logs never contain recipient address fields or secrets', () => {
   const orig = console.log;
   console.log = (s) => lines.push(s);
   try {
-    log('x', { orderId: 'o1', recipient: { name: 'A Person', line1: '1 Main St' }, nested: { postalCode: '90210' }, clientSecret: 's3cr3t' });
+    log('x', { orderId: 'o1', recipient: { name: 'A Person', line1: '1 Main St' }, nested: { postalCode: '90210' }, clientSecret: 'EXAMPLE_SECRET' });
   } finally {
     console.log = orig;
   }
-  assert.doesNotMatch(lines[0], /A Person|1 Main St|90210|s3cr3t/);
+  assert.doesNotMatch(lines[0], /A Person|1 Main St|90210|EXAMPLE_SECRET/);
   assert.match(lines[0], /o1/);
 });
 

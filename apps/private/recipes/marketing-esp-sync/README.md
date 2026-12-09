@@ -1,7 +1,39 @@
 # Marketing ESP sync
 
-A minimal SMS recovery and consent-suppression adapter. A signed
-`checkout.abandoned` event leads to `GET /customers/{customerHash}/marketing-contact`
+**Contract pin:** `private-apps@1.8.1` (`connector-kit` `1.3.0`; see [`PIN.json`](./PIN.json)).
+
+A reference marketing ESP consent, abandoned-cart, order-completion, and opt-out adapter covering
+both **email-only ESP connectors** (such as Brevo REST v3) and **gated SMS recovery** flows:
+
+## Email-only ESP contract alignment (v1.8.1)
+
+1. **Scopes & topics (`tot-app.json`):** `orders:read-minimal`, `orders:webhook`, `catalog:read`,
+   `customers:read-minimal`, `customers:read-marketing-contact`, `customers:write-marketing-consent`,
+   subscribed to `customer.marketing_consent.updated`, `checkout.abandoned`, and `order.paid`
+   (requires live owner consent for `marketing-communications`).
+2. **Order completed (`order.paid` -> `order_completed`):** Reads `GET /orders/{id}` (using
+   `orders:read-minimal`, since order events carry no `customerHash`), verifies active email opt-in
+   via `GET /customers/{customerHash}/consent` without pulling raw contact PII, and emits
+   `order_completed` keyed by `customerHash` (`ext_id`) so the ESP cancels open abandoned-cart
+   workflows. `TOT_VERIFIED_ADULT` (`verifiedAdultAttested`) and `SHIPPING_STATE`
+   (`shippingStateCode`) are forwarded only when present (never downgraded to `false`).
+3. **Signed `resumeUrl` validation (`validateSignedResumeUrl`):** When an email abandoned-cart flow
+   forwards a checkout recovery link, validate `resumeUrl` strictly against `TOT_STOREFRONT_ORIGIN`
+   (`https://` origin match, `/api/commerce/checkout-resume?token=v1.<checkoutId>.<exp>.<mac>`
+   grammar, zero extra/PII query parameters) before any contact read.
+4. **Keyed HMAC-SHA256 email blind-index opt-out webhook (`computeEmailBlindIndex`):** Store only
+   `hmac(BREVO_BLIND_INDEX_KEY, normalizeEmail(email)) -> customerHash` (`BREVO_BLIND_INDEX_KEY`
+   >= 32 chars, fail-closed at startup) so inbound ESP opt-out webhooks (`unsubscribed`,
+   `hardBounce`, `spam` -> `mapProviderOptOutReason`) resolve `customerHash` and call
+   `POST /customers/{customerHash}/marketing-opt-out` with zero plaintext email stored or logged.
+5. **Shipping confirmation email (`BREVO_SHIPPING_EMAIL=0` default):** Disabled by default because
+   Storefront sends native Shipping Confirmation emails to all buyers (not only marketing opt-ins).
+   Enabling `BREVO_SHIPPING_EMAIL=1` requires explicitly adding `order.fulfilled` to `tot-app.json`
+   and validating `trackingUrl` against the closed carrier tracking-host allowlist.
+
+## Gated SMS recovery & suppression demo
+
+A signed `checkout.abandoned` event leads to `GET /customers/{customerHash}/marketing-contact`
 and `GET /catalog/products/{handle}` for every checkout line. Only an actively
 subscribed, adult-attested recipient with a known shipping state and eligible,
 active, in-stock catalog items reaches the configured provider.

@@ -1,0 +1,27 @@
+{
+  "contractVersion": "1",
+  "id": "com.example.dropship-multi-supplier",
+  "name": "3PL & Multi-Supplier Dropship Stock Sync (Inventory Only)",
+  "version": "1.8.1",
+  "owner": {
+    "name": "Example Dropship & 3PL Ops",
+    "email": "3pl-ops@integrations.example.com",
+    "url": "https://integrations.example.com"
+  },
+  "description": "Minimal Day-1 inventory-only dropship manifest: mirrors supplier stock into Storefront stock locations with minimum-stock clamping. No order access and no webhooks.",
+  "installMode": "external",
+  "scopes": [
+    "inventory:read",
+    "inventory:write",
+    "catalog:read"
+  ],
+  "clientAuth": {
+    "method": "private_key_jwt",
+    "jwksUri": "https://routing.integrations.example.com/.well-known/jwks.json"
+  },
+  "telemetryMode": "errors-only",
+  "retention": {
+    "eventLogDays": 30,
+    "piiRedaction": "strict"
+  }
+}

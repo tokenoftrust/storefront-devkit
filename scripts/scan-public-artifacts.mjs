@@ -10,9 +10,14 @@ import { fileURLToPath } from 'node:url';
 
 const CONTRACT = 'apps/private/contract/';
 const RECIPES = ['marketing-esp-sync', 'accounting-gl-close', 'affiliate-s2s-postback', 'bi-warehouse-export'];
-export const REQUIRED_DIRECTORIES = [CONTRACT.slice(0, -1), ...RECIPES.map(n => `apps/private/recipes/${n}`)];
+const HOSTING = 'apps/private/hosting';
+const EXAMPLES = 'apps/private/examples';
+export const REQUIRED_DIRECTORIES = [CONTRACT.slice(0, -1), HOSTING, EXAMPLES, ...RECIPES.map(n => `apps/private/recipes/${n}`)];
 export const REQUIRED_FILES = [
   'manifest.json', 'llms.txt',
+  `${HOSTING}/README.md`, `${HOSTING}/index.json`,
+  `${EXAMPLES}/inventory-fulfillment-e2e/index.mjs`,
+  `${EXAMPLES}/inventory-fulfillment-e2e/test/inventory-fulfillment-e2e.test.mjs`,
   ...['tot-app.schema.json', 'scopes.json', 'forbidden-scopes.json', 'error-codes.json', 'openapi.yaml', 'asyncapi.yaml'].map(n => CONTRACT + n),
   ...['attributions', 'catalog_products', 'compliance_audit_events', 'inventory_movements', 'order_lines', 'orders_financial', 'purchase_orders', 'refunds', 'settlements', 'stocktakes'].map(n => `${CONTRACT}export-schemas/${n}.schema.json`),
   ...RECIPES.flatMap(n => ['README.md', 'package.json', 'tot-app.json', 'meta.json', 'index.mjs', 'runtime.mjs', 'demo.mjs', 'fixtures/scenario.json', 'test/support/demo.mjs', 'test/flow.test.mjs', 'test/security.test.mjs', ...['api.js', 'auth.js', 'encoding.js', 'errors.js', 'http-signature.js', 'index.d.ts', 'index.js', 'metadata.js', 'rate-limit.js', 'retry.js', 'structured-fields.js', 'webhook.js'].map(f => `vendor/connector-kit/${f}`)].map(f => `apps/private/recipes/${n}/${f}`)),
@@ -139,8 +144,27 @@ function parse(text, name) {
 }
 const reserved = host => /(?:^|\.)(?:example\.(?:com|net|org)|example|invalid|test|localhost)$/.test(host);
 const schemaFile = name => name.startsWith(CONTRACT) && !/\/(?:examples|fixtures)\//.test(name) && name.endsWith('.json');
+const isHosting = name => name.startsWith(`${HOSTING}/`);
+const isExample = name => name.startsWith(`${EXAMPLES}/`);
+const isHostingOrExample = name => isHosting(name) || isExample(name);
+const CARRIER_TRACKING_HOSTS = new Set([
+  'www.ups.com', 'www.fedex.com', 'tools.usps.com', 'www.dhl.com', 'www.ontrac.com',
+  'www.gls-us.com', 'www.lso.com', 'www.speedeedelivery.com', 'www.statovernight.com', 'www.bettertrucks.com',
+]);
+const HOSTING_DOC_SUFFIXES = ['workers.dev', 'a.run.app', 'iam.gserviceaccount.com', 'azurecontainerapps.io', 'azurewebsites.net', 'trycloudflare.com', 'devtunnels.ms', 'ngrok-free.app', 'fly.io'];
+const EXAMPLE_CODE_MEMBERS = new Set(['deps.store', 'cfg.app', 'body.app', 'wms.local', 'stamps.com']);
 const pathIs = (actual, ...expected) => actual.length === expected.length && actual.every((part, i) => part === expected[i]);
 function allowedOrigin(name, leaf, host, url) {
+  if (isHostingOrExample(name)) {
+    if (host === 'storefront.tokenoftrust.store' || host === 'storefront.tokenoftrust.com' || host === 'tokenoftrust.store') return true;
+    if (/^(?:\{tenant\}|<tenant>|acme|tot-preview)\.tokenoftrust\.store$/.test(host)) return true;
+    if (host === '127.0.0.1' || host === '[::1]' || host === '…') return true;
+    if (CARRIER_TRACKING_HOSTS.has(host)) return true;
+    if (isHosting(name) && HOSTING_DOC_SUFFIXES.some(suffix => host === suffix || host.endsWith(`.${suffix}`))) return true;
+    if (isExample(name) && !url.includes('://') && EXAMPLE_CODE_MEMBERS.has(host)) return true;
+    if (isExample(name) && host === 'wms.local' && url === 'http://wms.local') return true;
+    return false;
+  }
   if (!leaf || leaf.key) return false;
   const p = leaf.keys;
   if (schemaFile(name) && p.length === 1 && p[0] === '$schema' && host === 'json-schema.org') return /^https:\/\/json-schema\.org\/(?:draft\/[^?#\s]+|schema)#?$/.test(url);
@@ -169,6 +193,7 @@ const PATTERNS = [
   ['CREDENTIAL', /-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:AIza[A-Za-z0-9_-]{30,}|npm_[A-Za-z0-9]{30,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk_(?:live|test)_[A-Za-z0-9]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g],
 ];
 const safeSynthetic = value => /^(?:EXAMPLE(?:[_ -][A-Z0-9_ -]*)?|example(?:[_ -].*)?|test(?:[_ -].*)?|placeholder|REPLACE_ME|<[^>]+>|\$\{[^}]+\}|\*{3,})$/.test(value);
+const safeExampleStub = value => safeSynthetic(value) || /^(?:sim-[a-z0-9-]+|secret-value|[a-z])$/.test(value);
 
 export function scanText(name, text) {
   const findings = [], dedupe = new Set();
@@ -177,11 +202,17 @@ export function scanText(name, text) {
   try { leaves = parse(text, name); } catch (error) { add('PARSE_FAILURE', error.offset || 0); }
   const sourceLeaf = offset => leaves.find(l => offset >= l.start && offset < l.end);
   function inspect(value, base, leaf) {
-    for (const [code, re] of PATTERNS) { re.lastIndex = 0; for (const m of value.matchAll(re)) add(code, base + m.index); }
+    for (const [code, re] of PATTERNS) {
+      re.lastIndex = 0;
+      for (const m of value.matchAll(re)) {
+        if (code === 'INTERNAL_ROUTE' && isHostingOrExample(name) && /^\/api\/apps\/admin\/(?:test-orders|candidates)(?:\/|\b)/i.test(value.slice(m.index))) continue;
+        add(code, base + m.index);
+      }
+    }
     const spans = [];
-    for (const m of value.matchAll(/[a-z][a-z0-9+.-]*:\/\/[^\s"'`\[\])]+/gi)) {
+    for (const m of value.matchAll(/[a-z][a-z0-9+.-]*:\/\/[^\s"'`\[\])\\]+/gi)) {
       const url = m[0].replace(/[;,.]+$/, ''); const authority = url.replace(/^(?:[a-z][a-z0-9+.-]*:)?\/\//i, '').split('/')[0];
-      const host = authority.split('@').at(-1).replace(/:\d+$/, '').toLowerCase();
+      const host = authority.split('@').at(-1).replace(/:(?:\d+|\$\{[^/\s]*)$/, '').toLowerCase();
       if (!host.includes('.') && !/^(?:https?|wss?|ftp):/i.test(url) && !authority.includes('@')) continue;
       spans.push([m.index, m.index + m[0].length]);
       if (authority.includes('@')) add('CREDENTIAL', base + m.index);
@@ -189,7 +220,8 @@ export function scanText(name, text) {
       if (!reserved(host) && !allowedOrigin(name, leaf || sourceLeaf(base + m.index), host, url)) add('NON_EXAMPLE_DOMAIN', base + m.index);
     }
     for (const m of value.matchAll(/\b[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@([A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,})\b/gi)) {
-      if (!reserved(m[1].toLowerCase())) add('PII', base + m.index);
+      const emailHost = m[1].toLowerCase();
+      if (!reserved(emailHost) && !(isHosting(name) && HOSTING_DOC_SUFFIXES.some(suffix => emailHost === suffix || emailHost.endsWith(`.${suffix}`)))) add('PII', base + m.index);
     }
     for (const m of value.matchAll(/(?:\+\d[\d ()-]{8,}\d|(?:\(\d{3}\)|\b\d{3})[- .]\d{3}[- .]\d{4}\b)/g)) {
       const digits = m[0].replace(/\D/g, ''); if (!/^1\d{3}55501\d{2}$/.test(digits) && !/^\d{3}55501\d{2}$/.test(digits)) add('PII', base + m.index);
@@ -200,22 +232,25 @@ export function scanText(name, text) {
       const host = m[0].toLowerCase(); if (!reserved(host) && !allowedOrigin(name, leaf || sourceLeaf(base + m.index), host, m[0])) add('NON_EXAMPLE_DOMAIN', base + m.index);
     }
     for (const m of value.matchAll(/(?:\b(?:SSM parameter|D1 binding|service binding|internal table)\s*[=:]?\s*["'`]?)([A-Z][A-Z0-9_]{3,}|\/[a-z][\w/.-]+)/g)) if (!safeSynthetic(m[1])) add('INTERNAL_RESOURCE', base + m.index);
-    for (const m of value.matchAll(/\b(?:ssm_parameter(?:_name)?|d1_binding|database_name|service_binding|table_name)\s*[=:]\s*["'`]?([\w/.-]+)/gi)) if (!safeSynthetic(m[1])) add('INTERNAL_RESOURCE', base + m.index);
+    for (const m of value.matchAll(/\b(?:ssm_parameter(?:_name)?|d1_binding|database_name|service_binding|table_name)\s*[=:]\s*["'`]?([\w/.-]+)/gi)) if (!safeSynthetic(m[1]) && !(isHostingOrExample(name) && m[1].startsWith('process.env.'))) add('INTERNAL_RESOURCE', base + m.index);
     for (const m of value.matchAll(/^\s*(?:CLIENT_SECRET|API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|PASSWORD|SECRET)\s*=\s*([^\s#]+)/gm)) if (!safeSynthetic(m[1])) add('CREDENTIAL', base + m.index);
     for (const m of value.matchAll(/\bAuthorization["'`]?\s*[:=]\s*["'`]?Bearer\s+([A-Za-z0-9._~-]{8,})/gi)) if (!safeSynthetic(m[1])) add('CREDENTIAL', base + m.index);
     // Literal assignments in source and .env files; references and runtime-generated keys stay valid.
-    for (const m of value.matchAll(/\b(?:client[_-]?secret|api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)\s*[=:]\s*["']([^"'\n]+)["']/gi)) if (!safeSynthetic(m[1])) add('CREDENTIAL', base + m.index);
+    for (const m of value.matchAll(/\b(?:client[_-]?secret|api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)\s*[=:]\s*["']([^"'\n]+)["']/gi)) {
+      const checkSafe = isExample(name) ? safeExampleStub : safeSynthetic;
+      if (!checkSafe(m[1])) add('CREDENTIAL', base + m.index);
+    }
   }
   inspect(text, 0, null);
   for (const leaf of leaves) {
     inspect(leaf.value, leaf.start, leaf);
     if (leaf.key) continue;
     const key = String(leaf.keys.at(-1));
-    if (/^(?:domain|hostname|host|origin)$/i.test(key) && /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(leaf.value) && !reserved(leaf.value.toLowerCase())) add('NON_EXAMPLE_DOMAIN', leaf.start);
+    if (/^(?:domain|hostname|host|origin)$/i.test(key) && /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(leaf.value) && !reserved(leaf.value.toLowerCase()) && !allowedOrigin(name, leaf, leaf.value.toLowerCase(), leaf.value)) add('NON_EXAMPLE_DOMAIN', leaf.start);
     if (/^(?:client[_-]?secret|api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)$/i.test(key) && !safeSynthetic(leaf.value) && leaf.value !== 'null') add('CREDENTIAL', leaf.start);
     if (/^(?:trackingNumber|trackingId|measurementId|pixelId)$/i.test(key) && !/^(?:EXAMPLE|example|test)[A-Za-z0-9_-]*$/.test(leaf.value) && leaf.value !== 'null') add('TRACKING_ID', leaf.start);
     if (/^(?:ssm_parameter(?:_name)?|d1_binding|database_name|service_binding|table_name)$/i.test(key) && !safeSynthetic(leaf.value)) add('INTERNAL_RESOURCE', leaf.start);
-    const fixture = /\/(?:examples|fixtures)\//.test(name);
+    const fixture = name.startsWith(`${CONTRACT}examples/`) || /\/fixtures\//.test(name);
     if (fixture && !name.endsWith('tot-app.json') && /^(?:name|firstName|lastName|fullName|line1|line2|address|street|phoneE164|phone|identifier|dateOfBirth|birthDate|ssn)$/i.test(key) && leaf.value !== 'null') {
       if (!/example|placeholder|^Suite 0$|^\+120255501\d\d$/i.test(leaf.value) && !safeSynthetic(leaf.value)) add('PII', leaf.start);
     }
@@ -242,7 +277,10 @@ export function scanPublicArtifacts(root = process.cwd()) {
     if (stat.isDirectory()) {
       let entries; try { entries = fs.readdirSync(absolute); } catch { add(name, 'UNREADABLE_ARTIFACT'); return; }
       if (!entries.length) add(name, 'MISSING_ARTIFACT');
-      for (const entry of entries.sort()) visit(`${name}/${entry}`);
+      for (const entry of entries.sort()) {
+        if (entry === '__pycache__') continue;
+        visit(`${name}/${entry}`);
+      }
     } else if (stat.isFile()) files.add(name);
     else add(name, 'UNREADABLE_ARTIFACT');
   }

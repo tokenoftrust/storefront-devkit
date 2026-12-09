@@ -4,15 +4,20 @@ import { createHash, createSign, generateKeyPairSync, sign as cryptoSign } from 
 import { readFileSync } from 'node:fs';
 import { StaticSigningKeys } from '../vendor/connector-kit/index.js';
 import {
+  CARRIER_TRACKING_HOSTS,
   PLATFORM_CARRIER_CATALOG,
+  attestAdultSignature,
   createLabelStationConnector,
   createLabelStationWebhookReceiver,
   createSimulatedLabelStationGateway,
   resolveCarrierProfile,
+  resolveDisplayOrderNumber,
+  resolveLineWeightGrams,
   runSelfTest,
+  sanitizeCarrierTrackingUrl,
 } from '../index.mjs';
 
-test('fulfillment-label-station manifest requests least-privilege fulfillment and recipient scopes', () => {
+test('fulfillment-label-station manifest requests least-privilege fulfillment, recipient, and catalog scopes', () => {
   const manifest = JSON.parse(readFileSync(new URL('../tot-app.json', import.meta.url), 'utf8'));
   assert.equal(manifest.contractVersion, '1');
   assert.deepEqual(manifest.scopes, [
@@ -20,9 +25,53 @@ test('fulfillment-label-station manifest requests least-privilege fulfillment an
     'orders:read-recipient',
     'orders:webhook',
     'fulfillment:process',
+    'catalog:read',
   ]);
   assert.ok(manifest.webhooks.topics.includes('fulfillment.assignment.created'));
+  assert.ok(manifest.webhooks.topics.includes('fulfillment.label.voided'));
   assert.ok(manifest.webhooks.topics.includes('order.partially_fulfilled'));
+  assert.ok(manifest.webhooks.topics.includes('order.cancelled'));
+
+  const omsManifest = JSON.parse(readFileSync(new URL('../oms/tot-app.json', import.meta.url), 'utf8'));
+  assert.deepEqual(omsManifest.scopes, ['orders:read-minimal', 'orders:read-recipient', 'orders:webhook']);
+  assert.ok(!omsManifest.scopes.includes('fulfillment:process'));
+  assert.deepEqual(omsManifest.webhooks.topics, ['order.paid', 'order.cancelled', 'order.fulfilled']);
+
+  const pin = JSON.parse(readFileSync(new URL('../PIN.json', import.meta.url), 'utf8'));
+  assert.equal(pin.contractVersion, '1.8.1');
+  assert.equal(pin.kitVersion, '1.3.0');
+});
+
+test('displayOrderNumber, line weightGrams, CARRIER_TRACKING_HOSTS sanitization, and truthful PACT adult-signature attestation', () => {
+  assert.equal(resolveDisplayOrderNumber({ displayOrderNumber: '270101', orderId: 'ord_1' }), '270101');
+  assert.equal(resolveDisplayOrderNumber({ displayOrderNumber: 'bad number with spaces!', orderId: 'ord_1' }), 'ord_1');
+  assert.equal(resolveLineWeightGrams({ sku: 'SKU-1', weightGrams: 180, skuWeightsGrams: { 'SKU-1': 250 } }), 250);
+  assert.equal(resolveLineWeightGrams({ sku: 'SKU-1', weightGrams: 180 }), 180);
+  assert.equal(resolveLineWeightGrams({ sku: 'SKU-1', defaultWeightGrams: 120 }), 120);
+
+  assert.deepEqual(CARRIER_TRACKING_HOSTS.UPS, ['www.ups.com']);
+  assert.equal(
+    sanitizeCarrierTrackingUrl({
+      carrierCode: 'UPS',
+      trackingNumber: '1Z999AA10123456784',
+      trackingUrl: 'https://www.ups.com/track?tracknum=1Z999AA10123456784',
+    }),
+    'https://www.ups.com/track?tracknum=1Z999AA10123456784',
+  );
+  assert.equal(
+    sanitizeCarrierTrackingUrl({
+      carrierCode: 'UPS',
+      trackingNumber: '1Z999AA10123456784',
+      trackingUrl: 'https://aggregator.example.test/track/1Z999AA10123456784',
+    }),
+    'https://www.ups.com/track?tracknum=1Z999AA10123456784',
+  );
+
+  assert.equal(attestAdultSignature('adult_signature'), 'accepted');
+  assert.equal(attestAdultSignature(true), 'accepted');
+  assert.equal(attestAdultSignature('refused'), 'refused');
+  assert.equal(attestAdultSignature('none'), 'absent');
+  assert.equal(attestAdultSignature(undefined), 'absent');
 });
 
 test('carrier catalog resolves all national and regional PACT carriers and flags USPS as PACT-ineligible', () => {

@@ -45,15 +45,15 @@ test('self-test: quarantine location, batch + replay, levels convergence, veloci
 
 test('the client routes token and API calls under the tenant path on the shared host', async () => {
   const seen = [];
-  const gateway = createSimulatedGateway({ tenantId: 'giantvapes.com' });
+  const gateway = createSimulatedGateway({ tenantId: 'example-merchant.test' });
   const fetchImpl = (input, init) => {
     seen.push(new URL(input).pathname);
     return gateway(input, init);
   };
-  const client = createInventoryApiClient({ baseUrl: BASE_URL, tenantId: 'giantvapes.com', clientId: 'c', clientSecret: 's', fetchImpl });
+  const client = createInventoryApiClient({ baseUrl: BASE_URL, tenantId: 'example-merchant.test', clientId: 'c', clientSecret: 's', fetchImpl });
   const res = await client.listLocations();
   assert.equal(res.status, 200);
-  assert.deepEqual(seen, ['/giantvapes.com/api/apps/oauth/token', '/giantvapes.com/api/apps/v1/inventory/locations']);
+  assert.deepEqual(seen, ['/example-merchant.test/api/apps/oauth/token', '/example-merchant.test/api/apps/v1/inventory/locations']);
 });
 
 test('a 422 unknown-sku inside a batch names the item: ApiError index and field are preserved, nothing is recorded', async () => {
@@ -126,16 +126,16 @@ test('--live refuses to start without credentials and never echoes them', async 
 
 test('webhook receiver verifies both RSA (webhook-signing-1) and Ed25519 (conformance) deliveries from bare-origin metadata and rejects wrong-tenant payloads with 403 tenant_mismatch', async () => {
   const edSigner = createTestWebhookSigner({ endpoint: FIXTURE.webhookEndpoint, keyid: 'conformance-ed-1', alg: 'ed25519' });
-  const gateway = createSimulatedGateway({ signingJwk: edSigner.jwk, tenantId: 'giantvapes.com' });
+  const gateway = createSimulatedGateway({ signingJwk: edSigner.jwk, tenantId: 'example-merchant.test' });
   const receiver = new WebhookReceiver({
     endpoint: FIXTURE.webhookEndpoint,
     keys: new AuthorizationMetadata({ origin: BASE_URL, fetch: gateway }),
-    tenant: 'giantvapes.com',
+    tenant: 'example-merchant.test',
   });
   const sampleData = { sku: FIXTURE.catalogSku, locationId: FIXTURE.location.locationId, balance: 10, available: 0, asOf: '2026-11-26T00:00:00.000Z' };
-  const okRes = await receiver.receive(edSigner.sign(inventoryChangedEvent(sampleData, { id: 'evt_ed_e2e_1', tenantId: 'giantvapes.com' })), async () => {});
+  const okRes = await receiver.receive(edSigner.sign(inventoryChangedEvent(sampleData, { id: 'evt_ed_e2e_1', tenantId: 'example-merchant.test' })), async () => {});
   assert.deepEqual(okRes, { status: 202, body: { accepted: true } });
 
-  const wrongTenantRes = await receiver.receive(edSigner.sign(inventoryChangedEvent(sampleData, { id: 'evt_ed_e2e_2', tenantId: 'other.com' })), async () => {});
+  const wrongTenantRes = await receiver.receive(edSigner.sign(inventoryChangedEvent(sampleData, { id: 'evt_ed_e2e_2', tenantId: 'other.example.test' })), async () => {});
   assert.deepEqual(wrongTenantRes, { status: 403, body: { accepted: false, code: 'tenant_mismatch' } });
 });

@@ -4,10 +4,14 @@ import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto
 import { readFileSync } from 'node:fs';
 import { StaticSigningKeys } from '../vendor/connector-kit/index.js';
 import {
+  aggregateVendorStock,
+  buildVendorLocationWrite,
+  clampVendorStock,
   createDropshipWebhookReceiver,
   createMultiSupplierRoutingConnector,
   createSimulatedMultiSupplierGateway,
   normalizeExceptionCode,
+  parseMinStockThreshold,
   planStone2MultiVendorSplit,
   runSelfTest,
 } from '../index.mjs';
@@ -108,4 +112,68 @@ test('dropship webhook receiver verifies Ed25519 conformance deliveries and fail
   assert.equal((await receiver.handleRequest(signReq(makeEvent()))).status, 202);
   assert.equal((await receiver.handleRequest(signReq(makeEvent({ id: 'evt_exp' }), { created: Math.floor(Date.now() / 1000) - 600 }))).status, 401);
   assert.equal((await receiver.handleRequest(signReq(makeEvent({ id: 'evt_tenant', tenantid: 'other', source: '/tenants/other/storefront' })))).status, 403);
+});
+
+test('inventory-only manifest and PIN.json match v1.8.1 Day-1 mode without order access or webhooks', () => {
+  const invManifest = JSON.parse(readFileSync(new URL('../inventory-only/tot-app.json', import.meta.url), 'utf8'));
+  assert.equal(invManifest.contractVersion, '1');
+  assert.deepEqual(invManifest.scopes, ['inventory:read', 'inventory:write', 'catalog:read']);
+  assert.equal(invManifest.webhooks, undefined);
+
+  const pin = JSON.parse(readFileSync(new URL('../PIN.json', import.meta.url), 'utf8'));
+  assert.equal(pin.contractVersion, '1.8.1');
+  assert.equal(pin.kitVersion, '1.3.0');
+});
+
+test('DUOPLANE_MIN_STOCK_THRESHOLD clamping, fail-closed validation, fulfillable location kind, and single-location vs per-vendor aggregation', () => {
+  assert.equal(parseMinStockThreshold('5'), 5);
+  assert.throws(() => parseMinStockThreshold('-1'), RangeError);
+  assert.throws(() => parseMinStockThreshold('2.5'), RangeError);
+  assert.throws(() => parseMinStockThreshold('abc'), RangeError);
+
+  assert.equal(clampVendorStock(4, 5), 0);
+  assert.equal(clampVendorStock(5, 5), 5);
+  assert.equal(clampVendorStock(-3, 0), 0);
+  assert.equal(clampVendorStock('NaN', 0), 0);
+
+  assert.deepEqual(buildVendorLocationWrite({ name: 'Dropship Pool', stockFulfillable: true }), {
+    name: 'Dropship Pool',
+    kind: 'warehouse',
+    isFulfillable: true,
+    status: 'active',
+  });
+  assert.deepEqual(buildVendorLocationWrite({ name: 'Dropship Shadow', stockFulfillable: false }), {
+    name: 'Dropship Shadow',
+    kind: 'dropship_vendor',
+    isFulfillable: false,
+    status: 'active',
+  });
+
+  const singleLoc = aggregateVendorStock({
+    vendorFeeds: [
+      { vendorId: 'v-a', quantities: { 'SKU-1': 3, 'SKU-2': 2 } },
+      { vendorId: 'v-b', quantities: { 'SKU-1': 2, 'SKU-2': 1 } },
+    ],
+    catalogSkus: ['SKU-1', 'SKU-2', 'SKU-3'],
+    stockLocationId: 'loc-dropship-all',
+    minStockThreshold: 5,
+  });
+  assert.deepEqual(singleLoc, [
+    { sku: 'SKU-1', locationId: 'loc-dropship-all', onHand: 5 },
+    { sku: 'SKU-2', locationId: 'loc-dropship-all', onHand: 0 },
+    { sku: 'SKU-3', locationId: 'loc-dropship-all', onHand: 0 },
+  ]);
+
+  const perVendor = aggregateVendorStock({
+    vendorFeeds: [
+      { vendorId: 'v-a', quantities: { 'SKU-1': 3 } },
+      { vendorId: 'v-b', quantities: { 'SKU-1': 6 } },
+    ],
+    vendorLocationPrefix: 'loc-sup-',
+    minStockThreshold: 5,
+  });
+  assert.deepEqual(perVendor, [
+    { sku: 'SKU-1', locationId: 'loc-sup-v-a', onHand: 0 },
+    { sku: 'SKU-1', locationId: 'loc-sup-v-b', onHand: 6 },
+  ]);
 });

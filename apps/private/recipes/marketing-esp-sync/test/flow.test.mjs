@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { harness, json } from './support/demo.mjs';
+import { computeEmailBlindIndex, mapProviderOptOutReason, validateSignedResumeUrl } from '../index.mjs';
 const sent = h => h.calls.filter(c => new URL(c.url).hostname === 'sink.example.com');
 test('SMS requires active consent, adult attestation, known state, eligible catalog and every line', async () => {
   for (const change of [f => f.contact.smsConsent = 'unsubscribed', f => f.contact.verifiedAdultAttested = false,
@@ -48,4 +51,79 @@ test('public opt-out helper sanitizes authentication and transport exceptions', 
       assert.ok(!JSON.stringify(error).includes('opaque-sensitive-marker')); return true;
     });
   }
+});
+
+test('order.paid hydrates order + consent without contact PII and emits order_completed when email-subscribed', async () => {
+  const order = {
+    orderId: 'ord_paid_1',
+    customerHash: 'a'.repeat(64),
+    currency: 'USD',
+    subtotal: 2500,
+    total: 2750,
+    items: [{ sku: 'SKU-1', quantity: 1 }],
+    verifiedAdultAttested: true,
+    shippingStateCode: 'MN',
+  };
+  const h = await harness({
+    transport: async (u) => {
+      if (u.pathname.endsWith('/orders/ord_paid_1')) return json(order);
+      if (u.pathname.endsWith('/consent')) return json({ customerHash: order.customerHash, emailConsent: 'subscribed', smsConsent: 'unsubscribed' });
+      return undefined;
+    },
+  });
+  h.event.type = 'com.tokenoftrust.storefront.order.paid';
+  h.event.data = { orderId: 'ord_paid_1' };
+  assert.equal((await h.connector.receive(await h.signed())).status, 202);
+  assert.equal(sent(h).length, 1);
+  assert.deepEqual(sent(h)[0].body, {
+    action: 'order_completed',
+    customerHash: order.customerHash,
+    orderId: 'ord_paid_1',
+    currency: 'USD',
+    subtotal: 2500,
+    total: 2750,
+    items: [{ sku: 'SKU-1', quantity: 1 }],
+    verifiedAdultAttested: true,
+    shippingStateCode: 'MN',
+  });
+  assert.ok(h.calls.every(c => !c.url.endsWith('/marketing-contact')));
+});
+
+test('signed resumeUrl validation, HMAC-SHA256 email blind index, opt-out reason map, and v1.8.1 manifest/PIN', () => {
+  const validUrl = 'https://store.example.com/api/commerce/checkout-resume?token=v1.chk_123.1900000000.mac_abc123';
+  assert.equal(
+    validateSignedResumeUrl({ resumeUrl: validUrl, storefrontOrigin: 'https://store.example.com', checkoutId: 'chk_123' }),
+    validUrl,
+  );
+  assert.equal(
+    validateSignedResumeUrl({ resumeUrl: validUrl, storefrontOrigin: 'https://other.example.com', checkoutId: 'chk_123' }),
+    null,
+  );
+  assert.equal(
+    validateSignedResumeUrl({ resumeUrl: `${validUrl}&email=person@example.com`, storefrontOrigin: 'https://store.example.com', checkoutId: 'chk_123' }),
+    null,
+  );
+  assert.equal(
+    validateSignedResumeUrl({ resumeUrl: validUrl, storefrontOrigin: 'https://store.example.com', checkoutId: 'chk_wrong' }),
+    null,
+  );
+
+  const syntheticKey = 'EXAMPLE_BLIND_INDEX_KEY_32_CHARS_MIN';
+  const digestA = computeEmailBlindIndex({ email: '  Person@Example.COM ', key: syntheticKey });
+  const digestB = computeEmailBlindIndex({ email: 'person@example.com', key: syntheticKey });
+  assert.equal(digestA, digestB);
+  assert.equal(digestA, createHmac('sha256', syntheticKey).update('person@example.com').digest('hex'));
+  assert.match(digestA, /^[a-f0-9]{64}$/);
+  assert.throws(() => computeEmailBlindIndex({ email: 'person@example.com', key: 'EXAMPLE_SHORT' }));
+
+  assert.equal(mapProviderOptOutReason('unsubscribed'), 'unsubscribe');
+  assert.equal(mapProviderOptOutReason('hardBounce'), 'hard_bounce');
+  assert.equal(mapProviderOptOutReason('spam'), 'spam_complaint');
+  assert.equal(mapProviderOptOutReason('unknown'), null);
+
+  const manifest = JSON.parse(readFileSync(new URL('../tot-app.json', import.meta.url), 'utf8'));
+  assert.ok(manifest.scopes.includes('orders:read-minimal'));
+  assert.ok(manifest.webhooks.topics.includes('order.paid'));
+  const pin = JSON.parse(readFileSync(new URL('../PIN.json', import.meta.url), 'utf8'));
+  assert.equal(pin.contractVersion, '1.8.1');
 });

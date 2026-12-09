@@ -1,9 +1,9 @@
 {
   "id": "private-app-recipe-inventory-sync-wms",
   "kind": "recipe",
-  "title": "Multi-Location WMS Inventory Sync (Locations, CAS Reconcile & Batch Movements)",
-  "description": "Runnable Private App connector recipe for multi-location WMS stock masters: location upsert, PUT /inventory/levels CAS reconciliation (including 409 version_conflict recovery), batch WMS POST /inventory/movements, and inventory.changed threshold transition handling.",
+  "title": "Multi-Location WMS Inventory Sync (Locations, Quarantine Bins, CAS Reconcile, Batch Movements & EOM Reports)",
+  "description": "Runnable Private App connector recipe (contract v1.8.1) for multi-location WMS stock masters: default inventory-only vs with-orders manifests, reports:read EOM reconciliation, LOCATION_FULFILLABLE_CONFIRM_TENANT fail-closed guard, QUARANTINE_LOCATION_ID / quarantine bin isolation, PUT /inventory/levels CAS reconciliation, batch WMS POST /inventory/movements, and inventory.changed threshold handling.",
   "tags": ["private-apps", "inventory", "wms", "erp", "locations", "reconcile", "recipe"],
-  "contract": "private-apps@1.3",
-  "requires": { "node": ">=20", "cli": ">=6.12.2" }
+  "contract": "private-apps@1.8.1",
+  "requires": { "node": ">=20", "cli": ">=7.7.0" }
 }

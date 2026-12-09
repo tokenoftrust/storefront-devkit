@@ -213,3 +213,19 @@ test('fixture paths never receive JSON Schema metadata exemptions', () => {
   reason('{"$schema":"https://json-schema.org/draft/2020-12/schema"}', 'NON_EXAMPLE_DOMAIN', name);
   reason('{"$id":"https://storefront.tokenoftrust.com/private-apps/contract/tot-app.schema.json"}', 'NON_EXAMPLE_DOMAIN', name);
 });
+
+test('hosting guides and examples are scanned and reject real tenant domains', t => {
+  assert.ok(REQUIRED_DIRECTORIES.includes('apps/private/hosting'));
+  assert.ok(REQUIRED_DIRECTORIES.includes('apps/private/examples'));
+  for (const domain of ['giantvapes.com', 'westcoastvapesupply.com', 'shop.giantvapes.com', 'www.westcoastvapesupply.com']) {
+    reason(`tenant: "${domain}"`, 'NON_EXAMPLE_DOMAIN', 'apps/private/hosting/README.md');
+    reason(`const tenantId = "${domain}";`, 'NON_EXAMPLE_DOMAIN', 'apps/private/examples/inventory-fulfillment-e2e/index.mjs');
+    reason(`https://${domain}/api`, 'NON_EXAMPLE_DOMAIN', 'apps/private/examples/inventory-fulfillment-e2e/test/inventory-fulfillment-e2e.test.mjs');
+  }
+  const root = fixture(t);
+  fs.writeFileSync(path.join(root, 'apps/private/hosting/README.md'), 'Store A (giantvapes.com)\n');
+  fs.writeFileSync(path.join(root, 'apps/private/examples/inventory-fulfillment-e2e/index.mjs'), 'const tenant = "westcoastvapesupply.com";\n');
+  const findings = scanPublicArtifacts(root);
+  assert.ok(findings.some(f => f.path === 'apps/private/hosting/README.md' && f.reason === 'NON_EXAMPLE_DOMAIN'));
+  assert.ok(findings.some(f => f.path === 'apps/private/examples/inventory-fulfillment-e2e/index.mjs' && f.reason === 'NON_EXAMPLE_DOMAIN'));
+});

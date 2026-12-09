@@ -9,6 +9,7 @@ checkout) and prints one compact JSON object to stdout; detail goes to an artifa
 | `validate-page-browser.mjs <page-base> <slug> [source-url] [artifacts-dir] --store <checkout> --provider cloudflare\|cloudfront\|local` | Browser gates: pixel diff against a source URL, console, mobile layout, UX, axe accessibility, Lighthouse, CSP, and the compliance gates the store's `.tot/config.json` declares (the FDA nicotine warning as seen, the age gate present). `local` is for a page `tot dev` serves on this machine: CSP violations the dev server causes by injecting its own styles are reported, not counted. |
 | `perf-audit.mjs <page-base> <slug>` | Dependency-free performance audit from plain fetches: image dimensions, non-composited animations, render-blocking and unminified CSS. |
 | `style-concept-audit.mjs --store <checkout> [--manifest <json>]` | CSS duplication, readability, shared-chrome adoption, and the style-concept manifest against `style-concept.manifest.schema.json`. |
+| `sku-diff.mjs --vendor <file> (--storefront <file> \| --storefront-url <url>) [--json]` | Dependency-free unmatched-SKU diff between a vendor/WMS/dropship export (JSON or CSV) and a Storefront inventory catalog (captured `GET /api/apps/v1/inventory` JSON or live cursor-paginated read; tokens are never logged). |
 
 ## Setup
 

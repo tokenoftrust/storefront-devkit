@@ -2,28 +2,30 @@
   "contractVersion": "1",
   "id": "com.example.fulfillment-label-station",
   "name": "Shipping & PACT Label Station Connector",
-  "version": "1.3.0",
+  "version": "1.8.1",
   "owner": {
     "name": "Example Shipping Integrations",
     "email": "shipping-ops@integrations.example.com",
     "url": "https://integrations.example.com"
   },
-  "description": "Shipping and label station connector supporting PACT Act & adult-signature carrier validation, 1:N split-carton assignment shipments, and whole-order shipment evidence (label-purchased, label-voided, handed-off).",
+  "description": "Shipping and label station connector supporting PACT Act & truthful adult-signature carrier validation, catalog weight lookups, 1:N split-carton assignment shipments, and whole-order shipment evidence (label-outcome, label-voided, handoff).",
   "installMode": "external",
   "scopes": [
     "orders:read-minimal",
     "orders:read-recipient",
     "orders:webhook",
-    "fulfillment:process"
+    "fulfillment:process",
+    "catalog:read"
   ],
   "webhooks": {
     "endpoint": "https://labels.integrations.example.com/webhooks/tot-fulfillment",
     "topics": [
       "fulfillment.assignment.created",
       "fulfillment.assignment.updated",
-      "order.created",
+      "fulfillment.label.voided",
       "order.partially_fulfilled",
-      "order.fulfilled"
+      "order.fulfilled",
+      "order.cancelled"
     ]
   },
   "clientAuth": {

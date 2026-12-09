@@ -45,7 +45,7 @@ function refusalOf(err) {
 
 /**
  * The app's API surface. `tenantId` is the store slug on the shared preview host
- * (e.g. `giantvapes.com` on https://storefront.tokenoftrust.store); connector-kit routes
+ * (e.g. `example-merchant.test` on https://storefront.tokenoftrust.store); connector-kit routes
  * both the token request and every API call under it.
  */
 export function createInventoryApiClient({ baseUrl, tenantId, clientId, clientSecret, fetchImpl = fetch, sleep }) {

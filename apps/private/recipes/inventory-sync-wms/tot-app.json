@@ -2,18 +2,19 @@
   "contractVersion": "1",
   "id": "com.example.wms-inventory-sync",
   "name": "Multi-Location WMS Inventory Sync",
-  "version": "1.3.0",
+  "version": "1.8.1",
   "owner": {
     "name": "Example WMS Integrations",
     "email": "wms-ops@integrations.example.com",
     "url": "https://integrations.example.com"
   },
-  "description": "Multi-location WMS inventory connector synchronizing warehouse locations, absolute on-hand levels (CAS reconciliation), batch WMS movements, and inventory.changed threshold transitions.",
+  "description": "Multi-location WMS inventory connector (default inventory-only manifest): synchronizes warehouse locations, non-fulfillable quarantine bins, absolute on-hand levels (CAS reconciliation), batch WMS movements, EOM sales-velocity reports, and inventory.changed threshold transitions.",
   "installMode": "external",
   "scopes": [
     "catalog:read",
     "inventory:read",
-    "inventory:write"
+    "inventory:write",
+    "reports:read"
   ],
   "webhooks": {
     "endpoint": "https://wms.integrations.example.com/webhooks/tot-inventory",

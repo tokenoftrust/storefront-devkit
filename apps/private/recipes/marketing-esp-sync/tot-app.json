@@ -9,6 +9,7 @@
   },
   "installMode": "external",
   "scopes": [
+    "orders:read-minimal",
     "orders:webhook",
     "catalog:read",
     "customers:read-minimal",
@@ -19,7 +20,8 @@
     "endpoint": "https://connector.example.com/webhooks/tot",
     "topics": [
       "checkout.abandoned",
-      "customer.marketing_consent.updated"
+      "customer.marketing_consent.updated",
+      "order.paid"
     ]
   },
   "clientAuth": {

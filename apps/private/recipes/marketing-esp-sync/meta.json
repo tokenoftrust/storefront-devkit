@@ -8,7 +8,7 @@
     "recipe",
     "marketing-esp-sync"
   ],
-  "contract": "private-apps@1.8",
+  "contract": "private-apps@1.8.1",
   "requires": {
     "node": ">=20"
   }

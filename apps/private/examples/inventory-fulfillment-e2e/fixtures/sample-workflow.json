@@ -1,7 +1,7 @@
 {
   "location": {
     "locationId": "loc-main-warehouse",
-    "name": "Main Warehouse (Austin) - preview test",
+    "name": "Example Warehouse - preview test",
     "kind": "warehouse",
     "isFulfillable": false,
     "status": "active"

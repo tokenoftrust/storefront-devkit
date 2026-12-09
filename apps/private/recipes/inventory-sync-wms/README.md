@@ -1,28 +1,44 @@
 # Recipe: Multi-Location WMS Inventory Sync (`inventory-sync-wms`)
 
-**Target systems:** Multi-location warehouse management systems (WMS), ERP stock masters, and custom multi-warehouse inventory connectors.
+**Target systems:** Multi-location warehouse management systems (WMS, e.g., SkuVault), ERP stock masters, and custom multi-warehouse inventory connectors.
 
-**Scopes required (`tot-app.json`):** `catalog:read`, `inventory:read`, `inventory:write`
+**Contract pin:** `private-apps@1.8.1` (`connector-kit` `1.3.0`; see [`PIN.json`](./PIN.json)).
+
+**Manifests & Scopes:**
+- **Default inventory-only manifest ([`tot-app.json`](./tot-app.json)):** `catalog:read`, `inventory:read`, `inventory:write`, `reports:read` — webhooks `inventory.changed`, `catalog.product.updated` (no order access).
+- **Opt-in order forwarding (`with-orders`) manifest ([`with-orders/tot-app.json`](./with-orders/tot-app.json)):** adds `orders:webhook` and topics `order.paid`, `order.cancelled` when `SYNC_ORDERS_TO_SKUVAULT=1` (keep default `0` when another connector forwards orders).
 
 This recipe demonstrates how a multi-location Warehouse Management System (WMS) synchronizes stock
-locations, reconciles absolute on-hand counts with Compare-And-Swap (`expectedVersion`), records
-atomic batches of WMS stock movements, and processes `inventory.changed` threshold transitions.
+locations (including non-fulfillable quarantine bins), guards sellable stock activation fail-closed,
+reconciles absolute on-hand counts with Compare-And-Swap (`expectedVersion`), records atomic batches
+of WMS stock movements, generates EOM sales-velocity/ledger reconciliation reports (`reports:read`),
+and processes `inventory.changed` threshold transitions.
 
 ---
 
-## Day-1 Cutover vs. Continuous WMS Sync
+## Day-1 Setup, Safety Guards & Manifest Modes
 
-1. **Day-1 initial stock import (certified migration agencies):**
-   Before cutover, migration engineers can seed baseline on-hand inventory from a merchant's legacy
-   commerce or WMS CSV export using the Agency Kit CLI (`agency-kit/tools/import-stock.mjs`) or seed
-   a preview store directly via:
-   ```bash
-   tot catalog seed --preset=multi-warehouse
-   tot preview
-   ```
-2. **Continuous delta & cycle-count sync (Private App):**
+1. **Default inventory-only vs `with-orders` manifest:**
+   Install [`tot-app.json`](./tot-app.json) by default (zero order access). Only when the WMS must
+   receive paid/cancelled Storefront orders directly (`SYNC_ORDERS_TO_SKUVAULT=1`), install
+   [`with-orders/tot-app.json`](./with-orders/tot-app.json) (`orders:webhook` + `order.paid` / `order.cancelled`).
+2. **Fail-closed sellable stock guard (`LOCATION_FULFILLABLE_CONFIRM_TENANT`):**
+   Keep `LOCATION_FULFILLABLE=0` during setup and reconciliation so counts write into the mirror
+   ledger without exposing unverified stock to shoppers. Setting `LOCATION_FULFILLABLE=1` requires
+   `LOCATION_FULFILLABLE_CONFIRM_TENANT` to equal `TOT_TENANT` exactly (`assertFulfillableTenantGuard`);
+   otherwise startup refuses.
+3. **Quarantine bin isolation (`QUARANTINE_LOCATION_ID` / `PROVIDER_QUARANTINE_BINS`):**
+   Route WMS hold/QA bins (e.g., `PROVIDER_QUARANTINE_BINS=QA-HOLD`) into a separate location
+   (`QUARANTINE_LOCATION_ID`, defaulting to `<LOCATION_ID>-qa`) always declared `isFulfillable: false`
+   (`resolveQuarantineLocation` + `partitionBinQuantities`). Verify quarantine via `mirror.balance`
+   and `GET /inventory/locations`, never store-wide `available`.
+4. **Pre-cutover SKU reconciliation & EOM reports (`reports:read`):**
+   Use [`../../../../tools/sku-diff.mjs`](../../../../tools/sku-diff.mjs) to diff WMS SKUs against
+   `GET /api/apps/v1/inventory` before go-live, and `GET /api/apps/v1/reports` (`reports:read`) for
+   sales-velocity and EOM ledger reconciliation.
+5. **Continuous delta & cycle-count sync (Private App):**
    Once installed, the WMS connector keeps the tenant's mirror ledger current through the Private
-   Apps v1.3 inventory endpoints below. All writes into `/api/apps/v1/inventory/*` are
+   Apps v1.8.1 inventory endpoints below. All writes into `/api/apps/v1/inventory/*` are
    merchant-consented mirror-ledger observations — they never bypass checkout, tax, or compliance
    gates.
 

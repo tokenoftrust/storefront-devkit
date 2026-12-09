@@ -58,6 +58,62 @@ export function deriveIdempotencyKey(prefix, payload) {
 }
 
 /**
+ * Fail-closed guard for sellable stock (`LOCATION_FULFILLABLE=1`):
+ * enabling shopper-visible stock requires `LOCATION_FULFILLABLE_CONFIRM_TENANT` to equal
+ * `TOT_TENANT` exactly, or startup refuses.
+ */
+export function assertFulfillableTenantGuard({ locationFulfillable, confirmTenant, tenant }) {
+  const enabled = locationFulfillable === true || locationFulfillable === 1 || String(locationFulfillable) === '1';
+  if (!enabled) return { isFulfillable: false };
+  const expected = String(tenant ?? '').trim();
+  const confirmed = String(confirmTenant ?? '').trim();
+  if (!expected || confirmed !== expected) {
+    throw new Error(
+      'LOCATION_FULFILLABLE=1 requires LOCATION_FULFILLABLE_CONFIRM_TENANT to match TOT_TENANT exactly',
+    );
+  }
+  return { isFulfillable: true };
+}
+
+/**
+ * Resolves the quarantine location id (`QUARANTINE_LOCATION_ID`, defaulting to `<locationId>-qa`)
+ * and builds its non-fulfillable `PUT /inventory/locations/{locationId}` payload.
+ */
+export function resolveQuarantineLocation({
+  locationId,
+  quarantineLocationId,
+  quarantineLocationName = 'WMS Quarantine',
+}) {
+  const resolvedId = String(quarantineLocationId || `${locationId}-qa`).trim();
+  return {
+    locationId: resolvedId,
+    write: {
+      name: quarantineLocationName,
+      kind: 'warehouse',
+      isFulfillable: false,
+      status: 'active',
+    },
+  };
+}
+
+/**
+ * Splits WMS bin quantities into sellable vs quarantine totals using `PROVIDER_QUARANTINE_BINS`.
+ * Negative bin quantities clamp to `0`.
+ */
+export function partitionBinQuantities(bins, quarantineBins = ['QA-HOLD']) {
+  const qaSet = new Set(quarantineBins.map((b) => String(b).trim().toUpperCase()).filter(Boolean));
+  let sellable = 0;
+  let quarantine = 0;
+  for (const bin of bins) {
+    const qty = Number(bin.quantity);
+    const clamped = Number.isFinite(qty) && qty > 0 ? Math.floor(qty) : 0;
+    if (qaSet.has(String(bin.binCode ?? '').trim().toUpperCase())) quarantine += clamped;
+    else sellable += clamped;
+  }
+  return { sellable, quarantine };
+}
+
+/**
  * Classifies an `inventory.changed` CloudEvent against previous availability and a low-stock threshold
  * into `out_of_stock`, `low_stock`, `back_in_stock`, or `steady`.
  */

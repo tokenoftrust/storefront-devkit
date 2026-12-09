@@ -1,0 +1,35 @@
+{
+  "contractVersion": "1",
+  "id": "com.example.fulfillment-oms-coexistence",
+  "name": "Order Manager (OMS) Coexistence Connector",
+  "version": "1.8.1",
+  "owner": {
+    "name": "Example Shipping Integrations",
+    "email": "shipping-ops@integrations.example.com",
+    "url": "https://integrations.example.com"
+  },
+  "description": "One-way order-driven OMS manifest (SHIPSTATION_OMS_ONLY=1, SHIPSTATION_OMS_SOURCE=orders) running alongside a dedicated bound label station: creates orders on order.paid, cancels on order.cancelled, and marks shipped on order.fulfilled without holding fulfillment:process.",
+  "installMode": "external",
+  "scopes": [
+    "orders:read-minimal",
+    "orders:read-recipient",
+    "orders:webhook"
+  ],
+  "webhooks": {
+    "endpoint": "https://oms.integrations.example.com/webhooks/tot-orders",
+    "topics": [
+      "order.paid",
+      "order.cancelled",
+      "order.fulfilled"
+    ]
+  },
+  "clientAuth": {
+    "method": "private_key_jwt",
+    "jwksUri": "https://oms.integrations.example.com/.well-known/jwks.json"
+  },
+  "telemetryMode": "errors-only",
+  "retention": {
+    "eventLogDays": 30,
+    "piiRedaction": "strict"
+  }
+}

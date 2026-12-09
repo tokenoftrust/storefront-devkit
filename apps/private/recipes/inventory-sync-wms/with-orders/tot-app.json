@@ -1,0 +1,38 @@
+{
+  "contractVersion": "1",
+  "id": "com.example.wms-inventory-sync",
+  "name": "Multi-Location WMS Inventory Sync (With Orders)",
+  "version": "1.8.1",
+  "owner": {
+    "name": "Example WMS Integrations",
+    "email": "wms-ops@integrations.example.com",
+    "url": "https://integrations.example.com"
+  },
+  "description": "Multi-location WMS inventory connector with opt-in order forwarding (SYNC_ORDERS_TO_SKUVAULT=1): syncs warehouse locations, quarantine bins, CAS levels, batch WMS movements, EOM reports, and paid/cancelled order webhooks.",
+  "installMode": "external",
+  "scopes": [
+    "catalog:read",
+    "inventory:read",
+    "inventory:write",
+    "orders:webhook",
+    "reports:read"
+  ],
+  "webhooks": {
+    "endpoint": "https://wms.integrations.example.com/webhooks/tot-inventory",
+    "topics": [
+      "catalog.product.updated",
+      "inventory.changed",
+      "order.paid",
+      "order.cancelled"
+    ]
+  },
+  "clientAuth": {
+    "method": "private_key_jwt",
+    "jwksUri": "https://wms.integrations.example.com/.well-known/jwks.json"
+  },
+  "telemetryMode": "sampled",
+  "retention": {
+    "eventLogDays": 30,
+    "piiRedaction": "strict"
+  }
+}
