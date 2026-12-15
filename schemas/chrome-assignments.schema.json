@@ -23,7 +23,7 @@
       "minProperties": 1,
       "description": "At least one of headerVariant/footerVariant must be set — an entry overriding neither overrides nothing.",
       "properties": {
-        "headerVariant": { "type": "string", "enum": ["primary", "minimal"] },
+        "headerVariant": { "type": "string", "enum": ["primary", "minimal", "compact-centered"] },
         "footerVariant": {
           "type": "string",
           "enum": ["default", "light-collapsible", "minimal"],

@@ -177,7 +177,7 @@
       "additionalProperties": false,
       "required": ["variant", "brand", "nav"],
       "properties": {
-        "variant": { "type": "string", "enum": ["primary", "minimal"] },
+        "variant": { "type": "string", "enum": ["primary", "minimal", "compact-centered"] },
         "brand": { "$ref": "#/definitions/brand" },
         "nav": { "type": "array", "items": { "$ref": "#/definitions/navItem" } },
         "search": { "$ref": "#/definitions/search" },
