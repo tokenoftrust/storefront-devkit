@@ -9,6 +9,10 @@
     "contract": { "type": "string", "description": "Pinned block contract, e.g. \"block-palette@3\".", "examples": ["block-palette@3"] },
     "seoTitle": { "type": "string" },
     "seoDescription": { "type": "string" },
+    "hideTitle": {
+      "type": "boolean",
+      "description": "When true, suppresses the platform page-title <h1> header so ported HTML pages can supply their own hero <h1> without duplicating h1 elements. <title>, breadcrumbs, and JSON-LD headline still use title."
+    },
     "blocks": {
       "type": "array",
       "description": "Ordered list of blocks rendered top-to-bottom.",
