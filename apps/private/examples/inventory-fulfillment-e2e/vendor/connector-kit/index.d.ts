@@ -1073,3 +1073,350 @@ export type TypedWebhookEventName = keyof WebhookEventDataMap;
 export type TypedWebhookEvent<Name extends TypedWebhookEventName = TypedWebhookEventName> = {
   [N in Name]: Omit<WebhookEvent<WebhookEventDataMap[N] & object>, 'type'> & { type: `${typeof EVENT_TYPE_PREFIX}${N}` };
 }[Name];
+
+// ---------------------------------------------------------------------------
+// Hosted Cloudflare Workers + Durable Objects Runtime (`hosted-worker/`)
+// ---------------------------------------------------------------------------
+
+export function lookupOwn<T = unknown>(map: Record<string, T> | null | undefined, key: string): T | undefined;
+export function toOwnMap<T = unknown>(source: Record<string, T> | Iterable<readonly [string, T]> | null | undefined): Record<string, T>;
+
+export interface SafeFetchOptions {
+  fetchImpl?: typeof fetch;
+  allowedOrigins?: readonly string[];
+  allowLoopbackHttp?: boolean;
+  timeoutMs?: number;
+}
+export function safeFetch(url: string | URL, init?: RequestInit, options?: SafeFetchOptions): Promise<Response>;
+
+export function scrubForLog(value: unknown, maxDepth?: number): unknown;
+
+export interface SafeErrorSummary {
+  code: string;
+  status?: number;
+  requestId?: string;
+  diagnosticRef?: string;
+}
+export function safeErrorSummary(err: unknown): SafeErrorSummary;
+
+export interface StructuredLogRecord {
+  at: string;
+  event: string;
+  service: string;
+  appId: string | null;
+  env: string;
+  tenantId: string | null;
+  installId: string | null;
+  requestId: string | null;
+  durationMs: number | null;
+  outcome: string | null;
+  errorCode: string | null;
+  [extra: string]: unknown;
+}
+
+export interface StructuredLogger {
+  log(event: string, fields?: Record<string, unknown>): StructuredLogRecord;
+  error(event: string, err: unknown, fields?: Record<string, unknown>): StructuredLogRecord;
+}
+
+export interface StructuredLoggerOptions {
+  service?: string;
+  appId?: string | null;
+  env?: string;
+  now?: () => number;
+  write?: (line: string) => void;
+}
+export function createStructuredLogger(options?: StructuredLoggerOptions): StructuredLogger;
+
+export const USAGE_ANALYTICS_BINDING: 'APP_USAGE_ANALYTICS';
+export const USAGE_ANALYTICS_DATASET: 'storefront_hosted_app_usage';
+export const DEFAULT_COST_CENTER: 'storefront-hosted-apps';
+export const DEFAULT_OWNER_TEAM: 'storefront-platform';
+
+export interface AnalyticsEngineDatasetBinding {
+  writeDataPoint(point: { indexes?: string[]; blobs?: string[]; doubles?: number[] }): void;
+}
+
+export interface UsageDataPointInput {
+  tenantId?: string | null;
+  appSlug?: string;
+  workerEnv?: string;
+  routeOrEvent?: string;
+  outcome?: string;
+  providerStatus?: string | number | null;
+  durationMs?: number;
+  providerCalls?: number;
+  bytesProcessed?: number;
+  errorCount?: number;
+}
+
+export interface UsageDataPoint {
+  indexes: [string];
+  blobs: [string, string, string, string, string];
+  doubles: [number, number, number, number];
+}
+
+export function hasUsageAnalytics(env: Record<string, unknown> | null | undefined): boolean;
+export function buildUsageDataPoint(input?: UsageDataPointInput): UsageDataPoint;
+export function writeUsageDataPoint(env: Record<string, unknown> | null | undefined, point: UsageDataPointInput): boolean;
+
+export function createFifoQueue(): <T>(fn: () => Promise<T> | T) => Promise<T>;
+
+export interface DurableObjectSqlCursor {
+  toArray(): Record<string, unknown>[];
+  rowsWritten?: number;
+}
+
+export interface DurableObjectSqlStorage {
+  exec(query: string, ...bindings: unknown[]): DurableObjectSqlCursor;
+}
+
+export interface DoStateStore {
+  readonly backend: 'durable-object-sqlite';
+  get<T = unknown>(key: string): Promise<T | undefined>;
+  set(key: string, value: unknown): Promise<void>;
+  claim(key: string, expiresAtMs: number, nowMs?: number): Promise<boolean>;
+  delete(key: string): Promise<void>;
+  entries<T = unknown>(prefix?: string): Promise<Array<[string, T]>>;
+}
+
+export function createDoStateStore(sql: DurableObjectSqlStorage, options?: { now?: () => number }): DoStateStore;
+export function createSeenEventsStore(
+  store: Pick<DoStateStore, 'get' | 'set' | 'delete'> & Partial<Pick<DoStateStore, 'claim'>>,
+  options?: { now?: () => number },
+): { claim(key: string, ttlSeconds: number): Promise<boolean>; release(key: string): Promise<void> };
+
+export const DEFAULT_PROVIDER_CREDENTIALS_PATH: string;
+
+export interface PublicSigningJwk {
+  kty: string;
+  crv?: string;
+  x?: string;
+  y?: string;
+  n?: string;
+  e?: string;
+  kid?: string;
+  use: 'sig';
+  alg?: string;
+}
+
+export interface WorkerSigningConfig {
+  privateKey: Jwk | null;
+  keyId?: string;
+  publicJwks: { keys: PublicSigningJwk[] };
+}
+
+export function derivePublicJwk(jwk: Jwk, fallbackKid?: string): PublicSigningJwk;
+export function resolveWorkerSigningConfig(env?: Record<string, unknown>): WorkerSigningConfig;
+export function refusalBody(err: ApiError): { code: string; holds?: string[]; field?: string; index?: number; reasons?: string[] };
+
+export interface WorkerTotClient {
+  auth: ConnectorAuthClient;
+  api: ApiClient;
+  call(
+    method: string,
+    path: string,
+    options?: { query?: Record<string, unknown>; body?: unknown; idempotencyKey?: string },
+  ): Promise<
+    | { ok: true; status: number; body: unknown; requestId?: string }
+    | { ok: false; status?: number; body: ReturnType<typeof refusalBody>; requestId?: string; retryAfterMs?: number }
+  >;
+  keys: AuthorizationMetadata;
+  receiver(): WebhookReceiver;
+}
+
+export function createWorkerTot(options: {
+  origin: string;
+  metadataOrigin?: string;
+  tenant: string;
+  clientId: string;
+  privateKey: CryptoKey | Jwk;
+  keyId?: string;
+  webhookEndpoint?: string;
+  installId?: string;
+  seenEvents?: { claim(key: string, ttlSeconds: number): Promise<boolean>; release(key: string): Promise<void> };
+  fetchImpl?: typeof fetch;
+}): WorkerTotClient;
+
+export interface HydratedProviderCredentials {
+  loaded: boolean;
+  reason?: string;
+  status?: number;
+  provider?: string;
+  credentialSource?: string;
+  schemaVersion?: number;
+  keyVersion?: number;
+  sharedTestProvisioned?: boolean;
+  credentials: Record<string, string>;
+  config: Record<string, unknown>;
+  updatedAt?: string | null;
+}
+
+export function fetchProviderCredentials(options: {
+  origin: string;
+  tenant: string;
+  auth: Pick<ConnectorAuthClient, 'getToken'>;
+  provider: string;
+  credentialsPath?: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  allowLoopbackHttp?: boolean;
+}): Promise<HydratedProviderCredentials>;
+
+export interface InstallMeta {
+  storefrontOrigin?: string;
+  tenantId?: string;
+  env?: 'test' | 'production' | string;
+  installId?: string;
+  clientId?: string;
+  webhookEndpoint?: string;
+  updatedAt?: string;
+}
+
+export interface HostedInstallAdapter<TRuntime = Record<string, unknown>> {
+  service?: string;
+  appSlug?: string;
+  appId?: string;
+  provider?: string;
+  seenEventTtlSeconds?: number;
+  createRuntime?: (ctx: {
+    meta: InstallMeta;
+    env: Record<string, unknown>;
+    tot: WorkerTotClient;
+    hydrated: HydratedProviderCredentials;
+    store: DoStateStore;
+    fetchImpl: typeof fetch;
+    now: () => number;
+    logger: StructuredLogger;
+    options: { forceRefresh?: boolean; forTestConnection?: boolean };
+  }) => Promise<TRuntime> | TRuntime;
+  onWebhook?: (ctx: {
+    event: Record<string, unknown>;
+    meta: InstallMeta;
+    runtime: TRuntime;
+    tot: WorkerTotClient;
+    hydrated: HydratedProviderCredentials;
+    store: DoStateStore;
+    env: Record<string, unknown>;
+    logger: StructuredLogger;
+  }) => Promise<{ providerCalls?: number; providerStatus?: string | number } | void> | { providerCalls?: number; providerStatus?: string | number } | void;
+  testConnection?: (ctx: {
+    meta: InstallMeta;
+    runtime: TRuntime;
+    tot: WorkerTotClient;
+    hydrated: HydratedProviderCredentials;
+    store: DoStateStore;
+    env: Record<string, unknown>;
+    logger: StructuredLogger;
+  }) => Promise<{
+    ok?: boolean;
+    code?: string;
+    status?: number;
+    error?: string;
+    providerCalls?: number;
+    providerStatus?: string | number;
+    providerSummary?: Record<string, unknown>;
+  }>;
+  onAlarm?: (ctx: {
+    meta: InstallMeta;
+    runtime: TRuntime;
+    tot: WorkerTotClient;
+    hydrated: HydratedProviderCredentials;
+    store: DoStateStore;
+    env: Record<string, unknown>;
+    logger: StructuredLogger;
+  }) => Promise<{ providerCalls?: number; providerStatus?: string | number } | void>;
+  nextAlarmAt?: (ctx: {
+    meta: InstallMeta;
+    runtime: TRuntime;
+    store: DoStateStore;
+    now: () => number;
+  }) => Promise<number | null | undefined> | number | null | undefined;
+  getStatusDetails?: (ctx: {
+    meta: InstallMeta;
+    store: DoStateStore;
+    env: Record<string, unknown>;
+  }) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  onInternalRequest?: (
+    request: Request,
+    helpers: {
+      doInstance: HostedInstallDO;
+      store: DoStateStore;
+      env: Record<string, unknown>;
+      logger: StructuredLogger;
+      now: () => number;
+      loadMeta(): Promise<InstallMeta | null>;
+      getRuntime(meta: InstallMeta, opts?: { forceRefresh?: boolean; forTestConnection?: boolean }): Promise<Record<string, unknown>>;
+      scheduleAlarmIfNeeded(meta: InstallMeta, runtime: unknown): Promise<void>;
+      writeUsage(point: UsageDataPointInput): boolean;
+    },
+  ) => Promise<Response | null | undefined> | Response | null | undefined;
+}
+
+export class HostedInstallDO {
+  constructor(
+    ctx: { storage: { sql: DurableObjectSqlStorage; setAlarm?: (at: number) => Promise<void> } },
+    env?: Record<string, unknown>,
+    adapter?: HostedInstallAdapter,
+    deps?: { fetchImpl?: typeof fetch; now?: () => number; credentialTtlMs?: number; logger?: StructuredLogger; logWrite?: (line: string) => void },
+  );
+  readonly stateStore: DoStateStore;
+  readonly logger: StructuredLogger;
+  enqueue: <T>(fn: () => Promise<T> | T) => Promise<T>;
+  loadMeta(): Promise<InstallMeta | null>;
+  saveMeta(patch: Partial<InstallMeta>): Promise<InstallMeta>;
+  invalidateRuntime(): void;
+  fetch(request: Request): Promise<Response>;
+  alarm(): Promise<void>;
+}
+
+export function createInstallDurableObject<TRuntime = Record<string, unknown>>(
+  adapter: HostedInstallAdapter<TRuntime>,
+): new (
+  ctx: { storage: { sql: DurableObjectSqlStorage; setAlarm?: (at: number) => Promise<void> } },
+  env?: Record<string, unknown>,
+  deps?: { fetchImpl?: typeof fetch; now?: () => number; credentialTtlMs?: number; logger?: StructuredLogger; logWrite?: (line: string) => void },
+) => HostedInstallDO;
+
+export const DEFAULT_ALLOWED_ORIGINS: readonly string[];
+export function allowedStorefrontOrigins(env?: Record<string, unknown>): string[];
+export function resolveAllowedOrigin(candidate: string | null | undefined, env?: Record<string, unknown>): string | null;
+export function normalizeInstallEnv(candidate: unknown, fallback?: string): 'test' | 'production' | null;
+export function doNameForInstall(input: { storefrontOrigin: string; tenantId: string; env: 'test' | 'production'; installId: string }): string;
+
+export interface HostedWorkerOptions {
+  service?: string;
+  appId?: string;
+  version?: string;
+  doBinding?: string;
+  maxBodyBytes?: number;
+  fetchImpl?: typeof fetch;
+  now?: () => number;
+  logWrite?: (line: string) => void;
+  onCustomRoute?: (
+    request: Request,
+    env: Record<string, unknown>,
+    helpers: {
+      url: URL;
+      pathname: string;
+      ctx: unknown;
+      logger: StructuredLogger;
+      now: () => number;
+      resolveAllowedOrigin(candidate: string | null | undefined): string | null;
+      doNameForInstall: typeof doNameForInstall;
+      readBoundedBytes(request: Request, maxBytes?: number): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; status: number; code: string }>;
+      writeUsage(point: UsageDataPointInput): boolean;
+    },
+  ) => Promise<Response | null | undefined> | Response | null | undefined;
+  onScheduled?: (
+    event: { cron?: string; scheduledTime?: number },
+    env: Record<string, unknown>,
+    ctx: unknown,
+    helpers: { logger: StructuredLogger; now: () => number },
+  ) => Promise<void> | void;
+}
+
+export function createHostedWorker(options?: HostedWorkerOptions): {
+  fetch(request: Request, env?: Record<string, unknown>, ctx?: unknown): Promise<Response>;
+  scheduled(event: { cron?: string; scheduledTime?: number }, env?: Record<string, unknown>, ctx?: unknown): Promise<void>;
+};

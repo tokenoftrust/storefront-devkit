@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Repeatable Cloudflare Worker deploy script for a hosted Storefront Private App.
+#
+# Runs repo unit/hygiene tests, verifies the top-level wrangler.toml footgun guard,
+# resolves CLOUDFLARE_API_TOKEN non-interactively (CI=1), deploys with explicit --env,
+# and verifies live GET /health (ok=true, jwksReady=true, cfVersionId match).
+#
+# Usage:
+#   ./scripts/deploy.sh --env=<preview|production> [--dry-run] [--health-url=<origin>]
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+WRANGLER_TOML="${WRANGLER_TOML:-$REPO_DIR/wrangler.toml}"
+
+ENVIRONMENT=""
+DRY_RUN=0
+HEALTH_ORIGIN="${WORKER_HEALTH_ORIGIN:-}"
+
+for arg in "$@"; do
+  case "$arg" in
+    --env=*)        ENVIRONMENT="${arg#*=}" ;;
+    --dry-run)      DRY_RUN=1 ;;
+    --health-url=*) HEALTH_ORIGIN="${arg#*=}" ;;
+    --help|-h)
+      echo "Usage: $0 --env=<preview|production> [--dry-run] [--health-url=<origin>]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+case "$ENVIRONMENT" in
+  preview|production) ;;
+  *)
+    echo "Explicit --env=preview or --env=production is required." >&2
+    exit 2
+    ;;
+esac
+
+if [ ! -f "$WRANGLER_TOML" ]; then
+  echo "wrangler.toml not found at $WRANGLER_TOML" >&2
+  exit 1
+fi
+
+# Guard: top-level worker name MUST remain unconfigured-do-not-deploy.
+if ! grep -Eq '^[[:space:]]*name[[:space:]]*=[[:space:]]*"tot-app-[a-z0-9-]+-unconfigured-do-not-deploy"' "$WRANGLER_TOML"; then
+  echo "Refusing to deploy: wrangler.toml is missing top-level name = \"tot-app-<slug>-unconfigured-do-not-deploy\" guard." >&2
+  exit 1
+fi
+
+cd "$REPO_DIR"
+
+echo "== Run connector unit & hygiene tests =="
+npm test
+
+WRANGLER_BIN="${WRANGLER_BIN:-$(command -v wrangler || true)}"
+if [ -z "$WRANGLER_BIN" ] && [ -x "$REPO_DIR/node_modules/.bin/wrangler" ]; then
+  WRANGLER_BIN="$REPO_DIR/node_modules/.bin/wrangler"
+fi
+
+if [ "$DRY_RUN" = "1" ]; then
+  echo "[dry-run] Tests passed and wrangler.toml guard intact for env=$ENVIRONMENT."
+  if [ -n "$WRANGLER_BIN" ] && [ -x "$WRANGLER_BIN" ]; then
+    CI=1 "$WRANGLER_BIN" deploy --env "$ENVIRONMENT" --dry-run
+  else
+    echo "[dry-run] wrangler binary not installed locally; skipped wrangler --dry-run bundle check."
+  fi
+  exit 0
+fi
+
+# Resolve CLOUDFLARE_API_TOKEN non-interactively (never fall back to interactive wrangler login).
+if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+  if [ -n "${CF_TOKEN_RESOLVER:-}" ] && [ -f "$CF_TOKEN_RESOLVER" ]; then
+    # shellcheck disable=SC1090
+    source "$CF_TOKEN_RESOLVER"
+  fi
+fi
+if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+  echo "CLOUDFLARE_API_TOKEN is required (set CLOUDFLARE_API_TOKEN or CF_TOKEN_RESOLVER; interactive wrangler login is disallowed)." >&2
+  exit 1
+fi
+
+if [ -z "$WRANGLER_BIN" ] || [ ! -x "$WRANGLER_BIN" ]; then
+  echo "wrangler binary not found; install wrangler or set WRANGLER_BIN." >&2
+  exit 1
+fi
+
+echo "== Deploy Worker (env=$ENVIRONMENT) =="
+DEPLOY_OUT="$(CI=1 "$WRANGLER_BIN" deploy --env "$ENVIRONMENT" 2>&1)"
+printf '%s\n' "$DEPLOY_OUT"
+
+EXPECTED_VERSION_ID="$(printf '%s\n' "$DEPLOY_OUT" | sed -nE 's/.*Current Version ID:[[:space:]]*([0-9a-fA-F-]+).*/\1/p' | tail -n 1 || true)"
+
+if [ -z "$HEALTH_ORIGIN" ]; then
+  HEALTH_ORIGIN="$(printf '%s\n' "$DEPLOY_OUT" | grep -Eo 'https://[a-zA-Z0-9._-]+' | head -n 1 || true)"
+fi
+
+if [ -n "$HEALTH_ORIGIN" ]; then
+  HEALTH_ORIGIN="${HEALTH_ORIGIN%/}"
+  echo "== Post-deploy GET /health verification =="
+  HEALTH_BODY="$(curl -fsS --max-redirs 0 --max-time 15 "$HEALTH_ORIGIN/health")"
+  node -e '
+const data = JSON.parse(process.argv[1]);
+const expectedVersion = process.argv[2] || "";
+if (data.ok !== true || data.jwksReady !== true) {
+  console.error("Post-deploy health check failed:", JSON.stringify({ ok: data.ok, jwksReady: data.jwksReady }));
+  process.exit(1);
+}
+if (expectedVersion && data.cfVersionId && data.cfVersionId !== expectedVersion) {
+  console.error("Version mismatch:", JSON.stringify({ expected: expectedVersion, actual: data.cfVersionId }));
+  process.exit(1);
+}
+console.log("Deploy verified:", JSON.stringify({
+  service: data.service,
+  env: data.env,
+  cfVersionId: data.cfVersionId ?? null,
+  jwksReady: data.jwksReady,
+  analyticsEngine: Boolean(data.observability?.analyticsEngine),
+}));
+' "$HEALTH_BODY" "$EXPECTED_VERSION_ID"
+else
+  echo "Note: pass --health-url=https://<worker-host> to verify custom-domain /health."
+fi

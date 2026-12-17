@@ -2,7 +2,7 @@
 // contract (apps/private/contract). Vendor this directory; do not edit it in
 // place. Zero dependencies, ESM, Web Crypto and fetch only.
 
-export const KIT_VERSION = '1.3.0';
+export const KIT_VERSION = '1.4.0';
 export const CONTRACT_VERSION = 'private-apps@1.8';
 
 export { ConnectorAuthClient, CLIENT_ASSERTION_TYPE, CLIENT_AUTH_METHODS, MAX_ASSERTION_LIFETIME_SECONDS } from './auth.js';
@@ -24,3 +24,36 @@ export {
   SIGNATURE_ALGORITHMS,
   REQUIRED_COMPONENTS,
 } from './http-signature.js';
+
+export {
+  lookupOwn,
+  toOwnMap,
+  safeFetch,
+  scrubForLog,
+  safeErrorSummary,
+  createStructuredLogger,
+  USAGE_ANALYTICS_BINDING,
+  USAGE_ANALYTICS_DATASET,
+  DEFAULT_COST_CENTER,
+  DEFAULT_OWNER_TEAM,
+  hasUsageAnalytics,
+  buildUsageDataPoint,
+  writeUsageDataPoint,
+  createFifoQueue,
+  createDoStateStore,
+  createSeenEventsStore,
+  DEFAULT_PROVIDER_CREDENTIALS_PATH,
+  derivePublicJwk,
+  resolveWorkerSigningConfig,
+  refusalBody,
+  createWorkerTot,
+  fetchProviderCredentials,
+  HostedInstallDO,
+  createInstallDurableObject,
+  DEFAULT_ALLOWED_ORIGINS,
+  allowedStorefrontOrigins,
+  resolveAllowedOrigin,
+  normalizeInstallEnv,
+  doNameForInstall,
+  createHostedWorker,
+} from './hosted-worker/index.js';

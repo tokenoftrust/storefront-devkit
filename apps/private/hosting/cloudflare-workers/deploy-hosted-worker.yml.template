@@ -1,0 +1,72 @@
+# Reusable GitHub Actions OIDC deploy workflow template for hosted Storefront Private Apps.
+# Copy to `.github/workflows/deploy-worker.yml` in your connector repository.
+#
+# Connector maintainers trigger `workflow_dispatch` to ship fixes without holding
+# local Cloudflare or cloud-provider credentials. Protect the `production` GitHub
+# Environment with required operator reviewers.
+
+name: Deploy Hosted Private App Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target Cloudflare Worker environment
+        type: choice
+        required: true
+        default: preview
+        options:
+          - preview
+          - production
+      dry_run:
+        description: Run tests and dry-run bundle check only (no Cloudflare deploy)
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-hosted-worker-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies (when lockfile exists)
+        if: hashFiles('package-lock.json') != ''
+        run: npm ci
+
+      # Optional: assume an AWS OIDC role to fetch CLOUDFLARE_API_TOKEN from Parameter Store
+      # or inject CLOUDFLARE_API_TOKEN directly as a GitHub Environment secret.
+      - name: Configure cloud OIDC credentials (optional)
+        if: vars.DEPLOY_OIDC_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.DEPLOY_OIDC_ROLE_ARN }}
+          aws-region: ${{ vars.DEPLOY_AWS_REGION || 'us-east-1' }}
+
+      - name: Run standardized deploy script
+        env:
+          CI: "1"
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WORKER_HEALTH_ORIGIN: ${{ vars.WORKER_HEALTH_ORIGIN }}
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            ./scripts/deploy.sh --env="${{ inputs.environment }}" --dry-run
+          else
+            ./scripts/deploy.sh --env="${{ inputs.environment }}"
+          fi

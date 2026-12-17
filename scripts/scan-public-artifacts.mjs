@@ -13,16 +13,19 @@ const RECIPES = ['marketing-esp-sync', 'accounting-gl-close', 'affiliate-s2s-pos
 const CONNECTOR_RECIPES = ['dropship-multi-supplier', 'fulfillment-label-station', 'inventory-sync-wms'];
 const HOSTING = 'apps/private/hosting';
 const EXAMPLES = 'apps/private/examples';
+const CONNECTOR_KIT_SRC = 'packages/connector-kit/src';
 export const REQUIRED_DIRECTORIES = [
   CONTRACT.slice(0, -1),
   HOSTING,
   EXAMPLES,
+  CONNECTOR_KIT_SRC,
   ...RECIPES.map(n => `apps/private/recipes/${n}`),
   ...CONNECTOR_RECIPES.map(n => `apps/private/recipes/${n}`),
 ];
 export const REQUIRED_FILES = [
   'manifest.json', 'llms.txt', 'apps/private/README.md', 'tools/sku-diff.mjs', 'tools/lib/sku-diff.mjs',
   `${HOSTING}/README.md`, `${HOSTING}/index.json`,
+  `${CONNECTOR_KIT_SRC}/index.js`, `${CONNECTOR_KIT_SRC}/hosted-worker/index.js`,
   `${EXAMPLES}/inventory-fulfillment-e2e/index.mjs`,
   `${EXAMPLES}/inventory-fulfillment-e2e/test/inventory-fulfillment-e2e.test.mjs`,
   ...CONNECTOR_RECIPES.flatMap(n => ['README.md', 'tot-app.json', 'meta.json', 'PIN.json', 'index.mjs'].map(f => `apps/private/recipes/${n}/${f}`)),
@@ -153,10 +156,15 @@ function parse(text, name) {
 const reserved = host => /(?:^|\.)(?:example\.(?:com|net|org)|example|invalid|test|localhost)$/.test(host);
 const schemaFile = name => name.startsWith(CONTRACT) && !/\/(?:examples|fixtures)\//.test(name) && name.endsWith('.json');
 const isHosting = name => name.startsWith(`${HOSTING}/`);
+const isCloudflareHosting = name => name.startsWith(`${HOSTING}/cloudflare-workers/`);
+const isHostedWorkerKit = name =>
+  name.startsWith(`${CONNECTOR_KIT_SRC}/hosted-worker/`) ||
+  /\/vendor\/connector-kit\/hosted-worker\//.test(name);
+const isConnectorKitSrc = name => name.startsWith(`${CONNECTOR_KIT_SRC}/`);
 const isExample = name => name.startsWith(`${EXAMPLES}/`);
 const isConnectorRecipe = name => CONNECTOR_RECIPES.some(r => name.startsWith(`apps/private/recipes/${r}/`));
 const isToolOrPrivateReadme = name => name === 'apps/private/README.md' || name === 'tools/sku-diff.mjs' || name === 'tools/lib/sku-diff.mjs';
-const isExtendedDocOrExample = name => isHosting(name) || isExample(name) || isConnectorRecipe(name) || isToolOrPrivateReadme(name);
+const isExtendedDocOrExample = name => isHosting(name) || isExample(name) || isConnectorRecipe(name) || isConnectorKitSrc(name) || isHostedWorkerKit(name) || isToolOrPrivateReadme(name);
 const CARRIER_TRACKING_HOSTS = new Set([
   'www.ups.com', 'www.fedex.com', 'tools.usps.com', 'www.dhl.com', 'www.ontrac.com',
   'www.gls-us.com', 'www.lso.com', 'www.speedeedelivery.com', 'www.statovernight.com', 'www.bettertrucks.com',
@@ -211,7 +219,7 @@ function allowedOrigin(name, leaf, host, url) {
 
 const PATTERNS = [
   ['INTERNAL_ROUTE', /\/api\/apps\/(?:internal|admin)(?:\/|\b)/gi],
-  ['INTERNAL_RESOURCE', /\b(?:TENANT_CACHE|STOREFRONT_DB|[A-Z][A-Z0-9_]*_DB|APPS_ADMIN_TENANT|APPS_ADMIN_SECRET|APP_CONTACT_READS_PER_HOUR|INTERNAL_[A-Z_]+|[A-Z_]+_D1_BINDING)\b|\b(?:arn:aws:ssm:[^\s"'`]+|tot[-_]storefront[-_](?:prod|production|qa|internal)[\w-]*|app_install_credentials|app_install_secrets|tenant_secrets|storefront_internal_[a-z_]+)\b|\/(?:tot|storefront)\/(?:production|prod|qa|internal)\//g],
+  ['INTERNAL_RESOURCE', /\b(?:TENANT_CACHE|STOREFRONT_DB|[A-Z][A-Z0-9_]*_DB|APPS_ADMIN_TENANT|APPS_ADMIN_SECRET|APP_CONTACT_READS_PER_HOUR|INTERNAL_[A-Z_]+|[A-Z_]+_D1_BINDING)\b|\b(?:arn:aws:ssm:[^\s"'`]+|tot[-_]storefront[-_](?:prod|production|qa|internal)[\w-]*|app_install_credentials|app_install_secrets|tenant_secrets|storefront_internal_[a-z_]+)\b|\/(?:tot|storefront)\/(?:production|prod|qa|internal)\/|\baccount_id\s*=\s*["'][0-9a-fA-F]{32}["']|(?:\/Users\/[A-Za-z0-9._-]+\/|\/home\/[A-Za-z0-9._-]+\/)/g],
   ['TRACKING_ID', /\b(?:GTM-[A-Z0-9]{4,}|G-[A-Z0-9]{6,}|UA-\d{4,}-\d+|AW-\d{6,}|1Z[A-Z0-9]{16})\b/g],
   ['CREDENTIAL', /-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:AIza[A-Za-z0-9_-]{30,}|npm_[A-Za-z0-9]{30,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk_(?:live|test)_[A-Za-z0-9]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g],
 ];
@@ -229,6 +237,11 @@ export function scanText(name, text) {
       re.lastIndex = 0;
       for (const m of value.matchAll(re)) {
         if (code === 'INTERNAL_ROUTE' && isExtendedDocOrExample(name) && /^\/api\/apps\/admin\/(?:test-orders|candidates(?:\/decide)?)(?:\/|\b)/i.test(value.slice(m.index))) continue;
+        if (
+          code === 'INTERNAL_ROUTE' &&
+          (isHostedWorkerKit(name) || isCloudflareHosting(name)) &&
+          /^\/api\/apps\/internal\/provider-credentials(?=[?"'`\s,)\]};]|$)/i.test(value.slice(m.index))
+        ) continue;
         add(code, base + m.index);
       }
     }

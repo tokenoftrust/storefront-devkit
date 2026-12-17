@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# Idempotent one-time Cloudflare Worker bootstrap for a hosted Storefront Private App.
+#
+# Ownership boundary:
+#   - Connector developers ship this script in `scripts/provision.sh` (tested with `--dry-run`).
+#   - Platform operators run it from a privileged environment with non-interactive
+#     `CLOUDFLARE_API_TOKEN` resolution (never interactive `wrangler login`).
+#
+# Usage:
+#   ./scripts/provision.sh --env=<preview|production> [--dry-run] [--health-url=<origin>]
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+WRANGLER_TOML="${WRANGLER_TOML:-$REPO_DIR/wrangler.toml}"
+
+ENVIRONMENT=""
+DRY_RUN=0
+HEALTH_ORIGIN="${WORKER_HEALTH_ORIGIN:-}"
+
+for arg in "$@"; do
+  case "$arg" in
+    --env=*)        ENVIRONMENT="${arg#*=}" ;;
+    --dry-run)      DRY_RUN=1 ;;
+    --health-url=*) HEALTH_ORIGIN="${arg#*=}" ;;
+    --help|-h)
+      echo "Usage: $0 --env=<preview|production> [--dry-run] [--health-url=<origin>]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+case "$ENVIRONMENT" in
+  preview|production) ;;
+  *)
+    echo "Explicit --env=preview or --env=production is required." >&2
+    exit 2
+    ;;
+esac
+
+if [ ! -f "$WRANGLER_TOML" ]; then
+  echo "wrangler.toml not found at $WRANGLER_TOML" >&2
+  exit 1
+fi
+
+# Verify top-level deploy footgun guard is intact before touching Cloudflare.
+if ! grep -Eq '^[[:space:]]*name[[:space:]]*=[[:space:]]*"tot-app-[a-z0-9-]+-unconfigured-do-not-deploy"' "$WRANGLER_TOML"; then
+  echo "Refusing to provision: wrangler.toml is missing top-level name = \"tot-app-<slug>-unconfigured-do-not-deploy\" guard." >&2
+  exit 1
+fi
+
+WRANGLER_BIN="${WRANGLER_BIN:-$(command -v wrangler || true)}"
+if [ -z "$WRANGLER_BIN" ] && [ -x "$REPO_DIR/node_modules/.bin/wrangler" ]; then
+  WRANGLER_BIN="$REPO_DIR/node_modules/.bin/wrangler"
+fi
+
+if [ "$DRY_RUN" = "1" ]; then
+  echo "[dry-run] Validated wrangler.toml guard for env=$ENVIRONMENT"
+  echo "[dry-run] Would resolve CLOUDFLARE_API_TOKEN non-interactively (no wrangler login)"
+  echo "[dry-run] Would run initial deploy: CI=1 wrangler deploy --env $ENVIRONMENT"
+  echo "[dry-run] Would inspect secrets fail-closed: CI=1 wrangler secret list --env $ENVIRONMENT --format json"
+  echo "[dry-run] Would generate ES256 JWK and pipe via stdin to APP_PRIVATE_JWK ONLY if neither APP_PRIVATE_JWK nor TOT_APP_PRIVATE_KEY_JWK exists"
+  echo "[dry-run] Would verify GET /health (ok=true, jwksReady=true) and GET /.well-known/jwks.json (keys>=1)"
+  exit 0
+fi
+
+# Resolve CLOUDFLARE_API_TOKEN non-interactively (CI env or operator-provided resolver script).
+if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+  if [ -n "${CF_TOKEN_RESOLVER:-}" ] && [ -f "$CF_TOKEN_RESOLVER" ]; then
+    # shellcheck disable=SC1090
+    source "$CF_TOKEN_RESOLVER"
+  fi
+fi
+if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+  echo "CLOUDFLARE_API_TOKEN is required (set CLOUDFLARE_API_TOKEN or CF_TOKEN_RESOLVER; interactive wrangler login is disallowed)." >&2
+  exit 1
+fi
+
+if [ -z "$WRANGLER_BIN" ] || [ ! -x "$WRANGLER_BIN" ]; then
+  echo "wrangler binary not found; install wrangler or set WRANGLER_BIN." >&2
+  exit 1
+fi
+
+cd "$REPO_DIR"
+
+echo "== Initial deploy (creates Worker, DO migrations, and Analytics Engine binding) =="
+DEPLOY_OUT="$(CI=1 "$WRANGLER_BIN" deploy --env "$ENVIRONMENT" 2>&1)"
+printf '%s\n' "$DEPLOY_OUT"
+
+echo "== Check APP_PRIVATE_JWK secret (idempotent, fail-closed) =="
+SECRET_JSON="$(CI=1 "$WRANGLER_BIN" secret list --env "$ENVIRONMENT" --format json)"
+HAS_KEY="$(node -e '
+const raw = process.argv[1];
+let list;
+try { list = JSON.parse(raw); } catch { process.exit(2); }
+if (!Array.isArray(list)) process.exit(2);
+const names = new Set(list.map((item) => item && typeof item.name === "string" ? item.name : ""));
+process.stdout.write(names.has("APP_PRIVATE_JWK") || names.has("TOT_APP_PRIVATE_KEY_JWK") ? "yes" : "no");
+' "$SECRET_JSON")" || {
+  echo "Refusing to generate signing key: failed to parse wrangler secret list JSON." >&2
+  exit 1
+}
+
+if [ "$HAS_KEY" = "yes" ]; then
+  echo "Signing key secret already present on env=$ENVIRONMENT; leaving existing key untouched."
+else
+  echo "Generating fresh ES256 private JWK and uploading directly to APP_PRIVATE_JWK (never printed)..."
+  # Pipe directly via anonymous pipe so private key bytes never enter argv, shell vars, or temp files.
+  node -e '
+(async () => {
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const jwk = await crypto.subtle.exportKey("jwk", pair.privateKey);
+  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  const suffix = Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, "0")).join("");
+  jwk.kid = `k-${stamp}-${suffix}`;
+  jwk.use = "sig";
+  jwk.alg = "ES256";
+  process.stdout.write(JSON.stringify(jwk));
+})().catch((err) => { console.error(err.message); process.exit(1); });
+' | CI=1 "$WRANGLER_BIN" secret put APP_PRIVATE_JWK --env "$ENVIRONMENT" >/dev/null
+  echo "Uploaded APP_PRIVATE_JWK secret to env=$ENVIRONMENT."
+fi
+
+if [ -z "$HEALTH_ORIGIN" ]; then
+  HEALTH_ORIGIN="$(printf '%s\n' "$DEPLOY_OUT" | grep -Eo 'https://[a-zA-Z0-9._-]+' | head -n 1 || true)"
+fi
+
+if [ -n "$HEALTH_ORIGIN" ]; then
+  HEALTH_ORIGIN="${HEALTH_ORIGIN%/}"
+  echo "== Verify live GET /health and GET /.well-known/jwks.json =="
+  HEALTH_BODY="$(curl -fsS --max-redirs 0 --max-time 15 "$HEALTH_ORIGIN/health")"
+  node -e '
+const data = JSON.parse(process.argv[1]);
+if (data.ok !== true || data.jwksReady !== true) {
+  console.error("Health check failed:", JSON.stringify({ ok: data.ok, jwksReady: data.jwksReady, keyCount: data.keyCount }));
+  process.exit(1);
+}
+console.log("Health verified:", JSON.stringify({ service: data.service, env: data.env, cfVersionId: data.cfVersionId ?? null, jwksReady: data.jwksReady, keyCount: data.keyCount }));
+' "$HEALTH_BODY"
+
+  JWKS_BODY="$(curl -fsS --max-redirs 0 --max-time 15 "$HEALTH_ORIGIN/.well-known/jwks.json")"
+  node -e '
+const jwks = JSON.parse(process.argv[1]);
+if (!Array.isArray(jwks.keys) || jwks.keys.length < 1) {
+  console.error("JWKS check failed: expected at least one public key");
+  process.exit(1);
+}
+for (const k of jwks.keys) {
+  if (Object.hasOwn(k, "d") || Object.hasOwn(k, "p") || Object.hasOwn(k, "q")) {
+    console.error("JWKS check failed: private key field detected");
+    process.exit(1);
+  }
+}
+console.log("JWKS verified: keyCount=" + jwks.keys.length);
+' "$JWKS_BODY"
+else
+  echo "Note: pass --health-url=https://<worker-host> to verify custom-domain /health and /.well-known/jwks.json."
+fi
