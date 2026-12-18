@@ -47,18 +47,80 @@ if [ ! -f "$WRANGLER_TOML" ]; then
   exit 1
 fi
 
-# Verify top-level deploy footgun guard is intact in the root TOML table (before any [section] header).
+# Verify top-level deploy footgun guard is intact in the root TOML table (before any [section] header,
+# ignoring comments and multiline strings/arrays).
 if ! node -e '
 const fs = require("node:fs");
-const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/);
+const src = fs.readFileSync(process.argv[1], "utf8");
+const SQ = "\x27";
+let i = 0, n = src.length, lineStart = true;
 const names = [];
-for (const line of lines) {
-  const trimmed = line.trim();
-  if (!trimmed || trimmed.startsWith("#")) continue;
-  if (trimmed.startsWith("[")) break;
-  const m = /^name\s*=\s*"([^"]*)"\s*(?:#.*)?$/.exec(trimmed);
-  if (m) names.push(m[1]);
-  else if (/^name\s*=/.test(trimmed)) process.exit(1);
+function skipWs() { while (i < n && (src[i] === " " || src[i] === "\t")) i++; }
+function skipCommentAndEol() {
+  skipWs();
+  if (src[i] === "#") while (i < n && src[i] !== "\n") i++;
+  if (src[i] === "\r") i++;
+  if (src[i] === "\n") { i++; lineStart = true; }
+}
+function skipString() {
+  const q = src[i];
+  const multi = src.slice(i, i + 3) === q + q + q;
+  i += multi ? 3 : 1;
+  while (i < n) {
+    if (q === "\"" && src[i] === "\\") { i += 2; continue; }
+    if (multi && src.slice(i, i + 3) === q + q + q) {
+      i += 3;
+      while (src[i] === q) i++;
+      return;
+    }
+    if (!multi && src[i] === q) { i += 1; return; }
+    if (!multi && (src[i] === "\n" || src[i] === "\r")) process.exit(1);
+    i++;
+  }
+  process.exit(1);
+}
+function skipValue() {
+  skipWs();
+  const c = src[i];
+  if (c === "\"" || c === SQ) { skipString(); return; }
+  if (c === "[" || c === "{") {
+    const close = c === "[" ? "]" : "}";
+    let depth = 0;
+    while (i < n) {
+      if (src[i] === "\"" || src[i] === SQ) { skipString(); continue; }
+      if (src[i] === "#") { while (i < n && src[i] !== "\n") i++; continue; }
+      if (src[i] === c) depth++;
+      else if (src[i] === close) { depth--; if (depth === 0) { i++; return; } }
+      i++;
+    }
+    process.exit(1);
+  }
+  while (i < n && src[i] !== "\n" && src[i] !== "\r" && src[i] !== "#") i++;
+}
+while (i < n) {
+  skipWs();
+  if (i >= n) break;
+  if (src[i] === "#" || src[i] === "\r" || src[i] === "\n") { skipCommentAndEol(); continue; }
+  if (lineStart && src[i] === "[") break;
+  const keyStart = i;
+  while (i < n && src[i] !== "=" && src[i] !== "\n" && src[i] !== "\r") i++;
+  if (src[i] !== "=") process.exit(1);
+  const key = src.slice(keyStart, i).trim();
+  i++;
+  skipWs();
+  lineStart = false;
+  if (key === "name" || key === "\"name\"" || key === SQ + "name" + SQ) {
+    const valStart = i;
+    if (src[i] !== "\"" && src[i] !== SQ) process.exit(1);
+    if (src.slice(i, i + 3) === "\"\"\"" || src.slice(i, i + 3) === SQ + SQ + SQ) process.exit(1);
+    skipString();
+    const rawLit = src.slice(valStart, i);
+    const val = rawLit[0] === "\"" ? JSON.parse(rawLit) : rawLit.slice(1, -1);
+    names.push(val);
+  } else {
+    skipValue();
+  }
+  skipCommentAndEol();
 }
 if (names.length !== 1 || !/^tot-app-[a-z0-9-]+-unconfigured-do-not-deploy$/.test(names[0])) {
   process.exit(1);

@@ -1208,7 +1208,11 @@ export interface WorkerSigningConfig {
 }
 
 export function derivePublicJwk(jwk: Jwk, fallbackKid?: string): PublicSigningJwk;
-export function verifySigningKeyReady(privateKey: Jwk | null | undefined): Promise<boolean>;
+export function verifySigningKeyReady(
+  privateKey: Jwk | null | undefined,
+  publicJwks?: { keys: PublicSigningJwk[] },
+  keyId?: string,
+): Promise<boolean>;
 export function resolveWorkerSigningConfig(env?: Record<string, unknown>): WorkerSigningConfig;
 export function refusalBody(err: ApiError): { code: string; holds?: string[]; field?: string; index?: number; reasons?: string[] };
 

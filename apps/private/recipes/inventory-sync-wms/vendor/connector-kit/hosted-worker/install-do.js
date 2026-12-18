@@ -11,7 +11,7 @@
 import { safeCode } from '../errors.js';
 import { writeUsageDataPoint } from './analytics.js';
 import { createDoStateStore, createFifoQueue, createSeenEventsStore } from './do-state-store.js';
-import { createSafeError, createStructuredLogger, lookupOwn, scrubForLog } from './security.js';
+import { createSafeError, createStructuredLogger, lookupOwn, safeErrorSummary, scrubForLog } from './security.js';
 import { createWorkerTot, fetchProviderCredentials, resolveWorkerSigningConfig } from './tot-worker.js';
 
 const META_KEY = 'meta:install';
@@ -41,15 +41,43 @@ const STATUS_RESERVED_KEYS = new Set([
   'lastErrorCode',
   'counts',
 ]);
+const UNSAFE_DIAGNOSTIC_KEYS = /^(?:message|error|detail|details|body|payload|raw|headers|contact|customer|buyer|user|owner|account|note|notes|memo|comment|description|stack|trace)$/i;
+const SAFE_DIAGNOSTIC_TOKEN = /^[a-zA-Z0-9._:/-]{1,64}$/;
+
+function sanitizeDiagnosticValue(value, depth = 0) {
+  if (value === null || typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (typeof value === 'string') {
+    if (value === '[redacted]' || value === '[secret]' || value === '[truncated]') return undefined;
+    return SAFE_DIAGNOSTIC_TOKEN.test(value) ? value : undefined;
+  }
+  if (depth >= 1 || typeof value !== 'object') return undefined;
+  if (Array.isArray(value)) {
+    const out = [];
+    for (const item of value.slice(0, 32)) {
+      const clean = sanitizeDiagnosticValue(item, depth + 1);
+      if (clean !== undefined) out.push(clean);
+    }
+    return out;
+  }
+  const out = Object.create(null);
+  for (const [k, v] of Object.entries(value)) {
+    if (UNSAFE_DIAGNOSTIC_KEYS.test(k)) continue;
+    const clean = sanitizeDiagnosticValue(v, depth + 1);
+    if (clean !== undefined) out[k] = clean;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
 
 function sanitizeDiagnosticsExtra(raw, reservedKeys) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  const scrubbed = scrubForLog(raw, 4);
+  const scrubbed = scrubForLog(raw, 2);
   if (!scrubbed || typeof scrubbed !== 'object') return {};
   const out = Object.create(null);
   for (const [k, v] of Object.entries(scrubbed)) {
-    if (reservedKeys.has(k) || v === undefined) continue;
-    out[k] = v;
+    if (reservedKeys.has(k) || UNSAFE_DIAGNOSTIC_KEYS.test(k)) continue;
+    const clean = sanitizeDiagnosticValue(v, 0);
+    if (clean !== undefined) out[k] = clean;
   }
   return out;
 }
@@ -468,13 +496,14 @@ export class HostedInstallDO {
       if (!handled) {
         await this.seenEvents.release(eventId);
       }
-      const errorCode = safeCode(err?.code ?? 'webhook_processing_failed');
+      const errSummary = safeErrorSummary(err);
+      const errorCode = errSummary.code === 'error' ? 'webhook_processing_failed' : errSummary.code;
       await this.updateDiagnostics((d) => ({
         ...d,
         lastErrorCode: errorCode,
         counts: { ...d.counts, errors: d.counts.errors + 1 },
       }));
-      recordUsage('error', { providerStatus: err?.status ?? '', errorCount: 1 });
+      recordUsage('error', { providerStatus: errSummary.status ?? '', errorCount: 1 });
       this.logger.error('hosted_worker.webhook_failed', err, {
         tenantId: meta.tenantId,
         installId: meta.installId,
@@ -530,6 +559,32 @@ export class HostedInstallDO {
     const requestId = request.headers.get('x-tot-request-id') || null;
     const rawText = await request.text();
     const body = parseJsonObjectSafe(rawText) ?? {};
+
+    if (typeof this.adapter.testConnection !== 'function') {
+      const checkedAt = new Date(this.now()).toISOString();
+      writeUsageDataPoint(this.env, {
+        tenantId: typeof body.tenantId === 'string' && body.tenantId.trim() ? body.tenantId.trim() : 'platform',
+        appSlug: this.appSlug,
+        workerEnv: this.workerEnv,
+        routeOrEvent: 'POST /internal/test-connection',
+        outcome: 'not_implemented',
+        durationMs: Math.max(0, this.now() - startedAt),
+        providerCalls: 0,
+        bytesProcessed: rawText.length,
+        errorCount: 1,
+      });
+      return jsonResponse(
+        {
+          ok: false,
+          provider: this.provider,
+          code: 'test_connection_not_implemented',
+          error: 'Connection test is not implemented for this connector.',
+          checkedAt,
+        },
+        501,
+      );
+    }
+
     const storefrontOrigin = request.headers.get('x-tot-storefront-origin') || body.storefrontOrigin || '';
     const prevMeta = await this.loadMeta();
     const clientId = this.resolveClientId(prevMeta, body.clientId, body.installId);
@@ -555,21 +610,6 @@ export class HostedInstallDO {
         errorCount,
       });
     };
-
-    if (typeof this.adapter.testConnection !== 'function') {
-      const checkedAt = new Date(this.now()).toISOString();
-      emitUsage('not_implemented', { providerCalls: 0, errorCount: 1 });
-      return jsonResponse(
-        {
-          ok: false,
-          provider: this.provider,
-          code: 'test_connection_not_implemented',
-          error: 'Connection test is not implemented for this connector.',
-          checkedAt,
-        },
-        501,
-      );
-    }
 
     if (!meta.clientId) {
       emitUsage('client_id_missing', { errorCount: 1 });
@@ -668,14 +708,15 @@ export class HostedInstallDO {
         200,
       );
     } catch (err) {
-      const code = safeCode(err?.code ?? 'provider_unreachable');
-      const status = err?.status === 401 || err?.status === 403 ? 401 : 502;
+      const errSummary = safeErrorSummary(err);
+      const code = errSummary.code === 'error' ? 'provider_unreachable' : errSummary.code;
+      const status = errSummary.status === 401 || errSummary.status === 403 ? 401 : 502;
       await this.updateDiagnostics((d) => ({
         ...d,
         lastErrorCode: code,
         counts: { ...d.counts, errors: d.counts.errors + 1 },
       }));
-      emitUsage('error', { providerCalls: probeStarted ? 1 : 0, providerStatus: err?.status ?? '', errorCount: 1 });
+      emitUsage('error', { providerCalls: probeStarted ? 1 : 0, providerStatus: errSummary.status ?? '', errorCount: 1 });
       this.logger.error('hosted_worker.test_connection_failed', err, {
         tenantId: meta.tenantId,
         installId: meta.installId,
@@ -687,7 +728,7 @@ export class HostedInstallDO {
           ok: false,
           provider: this.provider,
           code,
-          status: Number.isInteger(err?.status) ? err.status : undefined,
+          status: errSummary.status,
           error: status === 401 ? 'Provider rejected the configured credentials.' : 'Provider connection test failed.',
           checkedAt: new Date(this.now()).toISOString(),
         },
@@ -698,12 +739,23 @@ export class HostedInstallDO {
 
   async handleStatus(request) {
     const startedAt = this.now();
+    const requestId = request.headers.get('x-tot-request-id') || null;
     const meta = await this.loadMeta();
     const diag = await this.loadDiagnostics();
-    const rawExtra =
-      meta && typeof this.adapter.getStatusDetails === 'function'
-        ? (await this.adapter.getStatusDetails({ meta, store: this.stateStore, env: this.env })) ?? {}
-        : {};
+    let rawExtra = {};
+    if (meta && typeof this.adapter.getStatusDetails === 'function') {
+      try {
+        rawExtra = (await this.adapter.getStatusDetails({ meta, store: this.stateStore, env: this.env })) ?? {};
+      } catch (err) {
+        this.logger.error('hosted_worker.status_details_failed', err, {
+          tenantId: meta.tenantId,
+          installId: meta.installId,
+          requestId,
+          durationMs: Math.max(0, this.now() - startedAt),
+        });
+        rawExtra = {};
+      }
+    }
     const safeExtra = sanitizeDiagnosticsExtra(rawExtra, STATUS_RESERVED_KEYS);
 
     writeUsageDataPoint(this.env, {
@@ -756,9 +808,10 @@ export class HostedInstallDO {
   async alarm() {
     await this.enqueue(async () => {
       const startedAt = this.now();
-      const meta = await this.loadMeta();
-      if (!meta?.clientId) return;
+      let meta = null;
       try {
+        meta = await this.loadMeta();
+        if (!meta?.clientId) return;
         const loaded = await this.getRuntime(meta);
         if (!loaded.ok) {
           if (loaded.reason === 'not_configured') return;
@@ -799,31 +852,35 @@ export class HostedInstallDO {
           durationMs: Math.max(0, this.now() - startedAt),
         });
       } catch (err) {
-        const code = safeCode(err?.code ?? 'alarm_failed');
-        await this.updateDiagnostics((d) => ({
-          ...d,
-          lastAlarmAt: new Date(this.now()).toISOString(),
-          lastErrorCode: code,
-          counts: { ...d.counts, alarms: d.counts.alarms + 1, errors: d.counts.errors + 1 },
-        }));
+        const safeErr = createSafeError(err, 'alarm_failed');
+        try {
+          await this.updateDiagnostics((d) => ({
+            ...d,
+            lastAlarmAt: new Date(this.now()).toISOString(),
+            lastErrorCode: safeErr.code,
+            counts: { ...d.counts, alarms: d.counts.alarms + 1, errors: d.counts.errors + 1 },
+          }));
+        } catch {
+          // Never mask or leak storage write errors; still emit telemetry and rethrow sanitized error.
+        }
         writeUsageDataPoint(this.env, {
-          tenantId: meta.tenantId,
+          tenantId: meta?.tenantId ?? 'platform',
           appSlug: this.appSlug,
           workerEnv: this.workerEnv,
           routeOrEvent: 'alarm',
           outcome: 'error',
-          providerStatus: err?.status ?? '',
+          providerStatus: safeErr.status ?? '',
           durationMs: Math.max(0, this.now() - startedAt),
           errorCount: 1,
         });
-        this.logger.error('hosted_worker.alarm_failed', err, {
-          tenantId: meta.tenantId,
-          installId: meta.installId,
+        this.logger.error('hosted_worker.alarm_failed', safeErr, {
+          tenantId: meta?.tenantId ?? null,
+          installId: meta?.installId ?? null,
           durationMs: Math.max(0, this.now() - startedAt),
         });
         // Rethrow a sanitized error so Cloudflare Durable Objects retries the alarm
         // with automatic backoff without leaking raw exception prose into Workers Logs.
-        throw createSafeError(err, 'alarm_failed');
+        throw safeErr;
       }
     });
   }

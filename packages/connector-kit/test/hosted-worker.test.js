@@ -941,12 +941,16 @@ test('HostedInstallDO preserves webhook dedup on alarm-schedule failure, rethrow
 
 test('HostedInstallDO enforces early 501 without signing key, invalidates runtime on credential refresh, scrubs diagnostics, fails closed on malformed 200 creds, and sanitizes cron/health readiness', async () => {
   const appJwk = await generateEs256Jwk('k-app-sec');
+  const otherJwk = await generateEs256Jwk('k-app-sec');
   const publicOnlyJwk = { kty: appJwk.kty, crv: appJwk.crv, x: appJwk.x, y: appJwk.y, kid: 'k-pub-only', use: 'sig', alg: 'ES256' };
+  const mismatchedPublicJwk = { kty: otherJwk.kty, crv: otherJwk.crv, x: otherJwk.x, y: otherJwk.y, kid: 'k-app-sec', use: 'sig', alg: 'ES256' };
 
-  // 1. /health reports jwksReady: false for public-only JWK (missing private `d`), never false success
+  // 1. /health reports jwksReady: false for public-only JWK AND when published JWKS cannot verify signatures
+  const healthLogs = [];
   const healthWorker = createHostedWorker({
     service: 'storefront-app-demo',
     appId: 'app-demo',
+    logWrite: (line) => healthLogs.push(line),
     onScheduled: async () => {
       throw Object.assign(new Error('secret=SUPER_SECRET_CRON_MARKER email=alice@example.com'), { code: 'sync_failed' });
     },
@@ -958,6 +962,24 @@ test('HostedInstallDO enforces early 501 without signing key, invalidates runtim
   const pubOnlyHealth = await pubOnlyHealthRes.json();
   assert.equal(pubOnlyHealth.jwksReady, false);
   assert.equal(pubOnlyHealth.keyCount, 0);
+
+  const mismatchedHealthRes = await healthWorker.fetch(new Request('https://worker.example.invalid/health'), {
+    APP_PRIVATE_JWK: JSON.stringify(appJwk),
+    TOT_APP_PUBLIC_JWKS_JSON: JSON.stringify({ keys: [mismatchedPublicJwk] }),
+  });
+  assert.equal(mismatchedHealthRes.status, 200);
+  const mismatchedHealth = await mismatchedHealthRes.json();
+  assert.equal(mismatchedHealth.jwksReady, false);
+
+  // 1b. Unauthenticated request with forged tot-request-id prose never logs the unvalidated marker
+  const spoofReqRes = await healthWorker.fetch(
+    new Request('https://worker.example.invalid/admin/status', {
+      headers: { 'tot-request-id': 'FORGED PROSE MARKER secret@example.com' },
+    }),
+    { INSTALL_DO: { idFromName: () => 'id', get: () => ({ fetch: async () => new Response('ok') }) } },
+  );
+  assert.equal(spoofReqRes.status, 403);
+  assert.ok(healthLogs.every((line) => !line.includes('FORGED PROSE MARKER')));
 
   // 2. scheduled() rethrows sanitized error without leaking raw provider prose
   await assert.rejects(
@@ -971,7 +993,7 @@ test('HostedInstallDO enforces early 501 without signing key, invalidates runtim
     },
   );
 
-  // 3. Missing adapter.testConnection returns 501 with 0 providerCalls even with NO signing key and NO clientId
+  // 3. Missing adapter.testConnection returns 501 with 0 providerCalls AND leaves install unconfigured
   const pointsNoAdapter = [];
   const NoAdapterDO = createInstallDurableObject({ service: 'demo', appSlug: 'demo', provider: 'demo' });
   const noAdapterInst = new NoAdapterDO(
@@ -983,13 +1005,16 @@ test('HostedInstallDO enforces early 501 without signing key, invalidates runtim
     new Request('https://do.invalid/internal/test-connection', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-tot-storefront-origin': 'https://storefront.tokenoftrust.store' },
-      body: JSON.stringify({ tenantId: 'acme.example', installId: 'inst_1', env: 'test' }),
+      body: JSON.stringify({ tenantId: 'acme.example', installId: 'inst_1', env: 'test', clientId: 'cli_should_not_save' }),
     }),
   );
   assert.equal(noAdapterRes.status, 501);
   const noAdapterBody = await noAdapterRes.json();
   assert.equal(noAdapterBody.code, 'test_connection_not_implemented');
   assert.equal(pointsNoAdapter.at(-1).doubles[1], 0);
+  const noAdapterStatus = await (await noAdapterInst.fetch(new Request('https://do.invalid/internal/status'))).json();
+  assert.equal(noAdapterStatus.configured, false);
+  assert.equal(noAdapterStatus.hasClientId, false);
 
   // 4. Credential refresh invalidates cached runtime even when keyVersion/updatedAt are unchanged;
   //    diagnostics scrub secret/PII fields and prevent overriding authoritative contract fields.
@@ -997,6 +1022,7 @@ test('HostedInstallDO enforces early 501 without signing key, invalidates runtim
   let credGeneration = 1;
   let credMode = 'ok';
   let probeShouldFail = false;
+  let statusShouldThrow = false;
   const seenRuntimeKeys = [];
 
   const mockFetch = async (url) => {
@@ -1059,15 +1085,22 @@ test('HostedInstallDO enforces early 501 without signing key, invalidates runtim
           provider: 'spoofed',
           apiKey: 'SECRET_SHOULD_REDACT',
           email: 'customer@example.com',
+          message: 'FREE FORM PII PROSE WITH SPACES',
+          nested: { contact: 'Jane Doe', safeCount: 4 },
           warehousesCount: 3,
         },
       };
     },
     async getStatusDetails() {
+      if (statusShouldThrow) {
+        throw new Error('RAW_STATUS_EXCEPTION_SECRET');
+      }
       return {
         configured: false,
         tenantId: 'spoofed-tenant',
         token: 'SECRET_STATUS_TOKEN',
+        message: 'RAW STATUS MESSAGE',
+        nested: { contact: 'customer@example.com' },
         queueDepth: 2,
       };
     },
@@ -1123,7 +1156,7 @@ test('HostedInstallDO enforces early 501 without signing key, invalidates runtim
   assert.equal(wh2.status, 202);
   assert.deepEqual(seenRuntimeKeys, ['gen-1', 'gen-2']);
 
-  // Diagnostics: test-connection success scrubs secrets/PII and protects reserved contract keys
+  // Diagnostics: test-connection success strips secret/PII/prose fields and protects reserved contract keys
   const tcOk = await hardened.fetch(
     new Request('https://do.invalid/internal/test-connection', {
       method: 'POST',
@@ -1136,9 +1169,13 @@ test('HostedInstallDO enforces early 501 without signing key, invalidates runtim
   assert.equal(tcOkBody.ok, true);
   assert.equal(tcOkBody.provider, 'demo');
   assert.equal(tcOkBody.warehousesCount, 3);
-  assert.equal(tcOkBody.apiKey, '[secret]');
-  assert.equal(tcOkBody.email, '[redacted]');
+  assert.equal(tcOkBody.apiKey, undefined);
+  assert.equal(tcOkBody.email, undefined);
+  assert.equal(tcOkBody.message, undefined);
+  assert.deepEqual(tcOkBody.nested, { safeCount: 4 });
   assert.ok(!JSON.stringify(tcOkBody).includes('SECRET_SHOULD_REDACT'));
+  assert.ok(!JSON.stringify(tcOkBody).includes('FREE FORM'));
+  assert.ok(!JSON.stringify(tcOkBody).includes('Jane Doe'));
 
   // Diagnostics: test-connection refusal never echoes raw adapter error strings
   probeShouldFail = true;
@@ -1155,15 +1192,25 @@ test('HostedInstallDO enforces early 501 without signing key, invalidates runtim
   assert.equal(tcFailBody.code, 'auth_rejected');
   assert.ok(!JSON.stringify(tcFailBody).includes('RAW_SECRET_API_KEY_LEAK_12345'));
 
-  // Diagnostics: GET /internal/status scrubs secrets and protects reserved contract fields
+  // Diagnostics: GET /internal/status strips secrets/prose and handles adapter exceptions safely
   const stRes = await hardened.fetch(new Request('https://do.invalid/internal/status', { method: 'GET' }));
   assert.equal(stRes.status, 200);
   const stBody = await stRes.json();
   assert.equal(stBody.configured, true);
   assert.equal(stBody.tenantId, 'acme.example');
   assert.equal(stBody.queueDepth, 2);
-  assert.equal(stBody.token, '[secret]');
+  assert.equal(stBody.token, undefined);
+  assert.equal(stBody.message, undefined);
+  assert.equal(stBody.nested, undefined);
   assert.ok(!JSON.stringify(stBody).includes('SECRET_STATUS_TOKEN'));
+
+  statusShouldThrow = true;
+  const stErrRes = await hardened.fetch(new Request('https://do.invalid/internal/status', { method: 'GET' }));
+  assert.equal(stErrRes.status, 200);
+  const stErrBody = await stErrRes.json();
+  assert.equal(stErrBody.configured, true);
+  assert.ok(!JSON.stringify(stErrBody).includes('RAW_STATUS_EXCEPTION_SECRET'));
+  statusShouldThrow = false;
 
   // 5. Malformed HTTP 200 `{}` from provider-credentials fails closed as malformed_credentials_response
   //    and alarm() records error telemetry + rethrows sanitized error (never silently treated as not_configured)
@@ -1179,6 +1226,42 @@ test('HostedInstallDO enforces early 501 without signing key, invalidates runtim
   assert.equal(analyticsPts.at(-1).blobs[2], 'alarm');
   assert.equal(analyticsPts.at(-1).blobs[3], 'error');
   assert.equal(analyticsPts.at(-1).doubles[3], 1);
+
+  // 6. alarm() sanitizes metadata-read failures, diagnostics-write failures, and throwing error getters
+  //    AND never forwards arbitrary non-HTTP status strings to Analytics Engine
+  const storageFailDo = new NoAdapterDO(
+    { storage: { sql: createMemorySql() } },
+    { APP_SLUG: 'demo', APP_USAGE_ANALYTICS: { writeDataPoint: (p) => analyticsPts.push(p) } },
+    { logWrite: () => {} },
+  );
+  storageFailDo.loadMeta = async () => {
+    const weird = new Error('SENSITIVE_STORAGE_FAILURE_PROSE');
+    Object.defineProperty(weird, 'status', { value: 'ARBITRARY_SECRET_STATUS_TEXT' });
+    throw weird;
+  };
+  await assert.rejects(() => storageFailDo.alarm(), (err) => {
+    assert.equal(err.name, 'HostedWorkerError');
+    assert.ok(!err.message.includes('SENSITIVE_STORAGE_FAILURE_PROSE'));
+    return true;
+  });
+  assert.equal(analyticsPts.at(-1).blobs[4], '');
+
+  storageFailDo.loadMeta = async () => ({ clientId: 'cli_1', tenantId: 'acme.example', installId: 'inst_1' });
+  storageFailDo.getRuntime = async () => {
+    const getterErr = new Error('SENSITIVE_GETTER_PROSE');
+    Object.defineProperty(getterErr, 'code', { get() { throw new Error('GETTER_BOOM_SECRET'); } });
+    throw getterErr;
+  };
+  storageFailDo.updateDiagnostics = async () => {
+    throw new Error('SENSITIVE_DIAG_WRITE_PROSE');
+  };
+  await assert.rejects(() => storageFailDo.alarm(), (err) => {
+    assert.equal(err.name, 'HostedWorkerError');
+    assert.ok(!err.message.includes('SENSITIVE_GETTER_PROSE'));
+    assert.ok(!err.message.includes('GETTER_BOOM_SECRET'));
+    assert.ok(!err.message.includes('SENSITIVE_DIAG_WRITE_PROSE'));
+    return true;
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1390,6 +1473,20 @@ exit 1
     });
     assert.equal(badGuardProv.status, 1);
     assert.match(badGuardProv.stderr, /unconfigured-do-not-deploy/);
+
+    // 5b. Multiline TOML string containing a fake guard line with no root name MUST fail closed
+    writeFileSync(
+      join(repo, 'wrangler.toml'),
+      'note = """\nname = "tot-app-demo-unconfigured-do-not-deploy"\n"""\nmain = "worker/index.mjs"\n',
+    );
+    const multiGuardDeploy = await runAsync(join(repo, 'scripts/deploy.sh'), ['--env=preview', '--dry-run'], {
+      env: { PATH: process.env.PATH, WRANGLER_BIN: stubWrangler },
+    });
+    assert.equal(multiGuardDeploy.status, 1);
+    const multiGuardProv = await runAsync(join(repo, 'scripts/provision.sh'), ['--env=preview', '--dry-run'], {
+      env: { PATH: process.env.PATH },
+    });
+    assert.equal(multiGuardProv.status, 1);
   } finally {
     await new Promise((r) => server.close(r));
   }

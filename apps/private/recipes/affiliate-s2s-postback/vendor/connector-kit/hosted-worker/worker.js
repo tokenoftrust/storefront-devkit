@@ -8,6 +8,7 @@
 //   POST /admin/test-connection   RFC 9421 verified live connection probe -> per-install DO
 //   POST /admin/status            RFC 9421 verified install diagnostics -> DO GET /internal/status
 //   GET  /admin/status            RFC 9421 verified install diagnostics -> DO GET /internal/status
+import { safeRequestId } from '../errors.js';
 import { verifyContentDigest, verifyMessageSignature } from '../http-signature.js';
 import { AuthorizationMetadata } from '../metadata.js';
 import { DEFAULT_MAX_BODY_BYTES, normalizeHeaders } from '../webhook.js';
@@ -209,7 +210,10 @@ export function createHostedWorker({
       const resolvedService = service || `storefront-app-${appSlug}`;
       const resolvedAppId = appId || env.APP_ID || null;
       const workerEnv = env.WORKER_ENV || 'preview';
-      const requestId = request.headers.get('cf-ray') || request.headers.get('tot-request-id') || null;
+      const requestId =
+        safeRequestId(request.headers.get('cf-ray')) ??
+        safeRequestId(request.headers.get('tot-request-id')) ??
+        null;
       const logger = createStructuredLogger({
         service: resolvedService,
         appId: resolvedAppId,
@@ -224,7 +228,7 @@ export function createHostedWorker({
         try {
           const signing = resolveWorkerSigningConfig(env);
           keyCount = signing.publicJwks.keys.length;
-          jwksReady = keyCount > 0 && (await verifySigningKeyReady(signing.privateKey));
+          jwksReady = keyCount > 0 && (await verifySigningKeyReady(signing.privateKey, signing.publicJwks, signing.keyId));
         } catch {
           jwksReady = false;
           keyCount = 0;

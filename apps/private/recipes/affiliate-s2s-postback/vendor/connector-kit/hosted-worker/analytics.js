@@ -18,6 +18,17 @@ function safeDouble(value) {
   return Number.isFinite(n) && n >= 0 ? n : 0;
 }
 
+function safeProviderStatus(value) {
+  if (typeof value === 'number') {
+    return Number.isInteger(value) && value >= 100 && value <= 599 ? String(value) : '';
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return /^[1-5]\d{2}$/.test(trimmed) ? trimmed : '';
+  }
+  return '';
+}
+
 /**
  * Returns true when the Worker environment exposes a usable Analytics Engine binding.
  */
@@ -51,7 +62,7 @@ export function buildUsageDataPoint({
       safeBlob(workerEnv, 32),
       safeBlob(routeOrEvent, 96),
       safeBlob(outcome, 64),
-      safeBlob(providerStatus === null || providerStatus === undefined ? '' : String(providerStatus), 32),
+      safeProviderStatus(providerStatus),
     ],
     doubles: [
       safeDouble(durationMs),

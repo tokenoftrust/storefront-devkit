@@ -75,17 +75,55 @@ function signingAlgorithmForJwk(jwk) {
   return null;
 }
 
+function signParamsForAlgorithm(algorithm) {
+  if (algorithm.name === 'ECDSA') return { name: 'ECDSA', hash: 'SHA-256' };
+  if (algorithm.name === 'RSASSA-PKCS1-v1_5') return { name: 'RSASSA-PKCS1-v1_5' };
+  return null;
+}
+
 /**
- * Verify that a configured signing key can actually be imported by WebCrypto
- * for `private_key_jwt` signing (EC P-256 / ES256 or RSA / RS256).
+ * Verify that a configured signing key can actually sign with WebCrypto AND that
+ * at least one matching key in `publicJwks` verifies the produced signature.
  */
-export async function verifySigningKeyReady(privateKey) {
+export async function verifySigningKeyReady(privateKey, publicJwks, keyId) {
   const algorithm = signingAlgorithmForJwk(privateKey);
-  if (!algorithm) return false;
+  const signParams = algorithm ? signParamsForAlgorithm(algorithm) : null;
+  if (!algorithm || !signParams) return false;
   try {
     const { alg: _alg, key_ops: _ops, use: _use, ...material } = privateKey;
     const imported = await crypto.subtle.importKey('jwk', material, algorithm, false, ['sign']);
-    return Boolean(imported && imported.type === 'private');
+    if (!imported || imported.type !== 'private') return false;
+    const probe = new TextEncoder().encode('tot-health-jwks-probe');
+    const signature = await crypto.subtle.sign(signParams, imported, probe);
+    if (!publicJwks) return true;
+    const keys = Array.isArray(publicJwks?.keys) ? publicJwks.keys : [];
+    if (!keys.length) return false;
+    const effectiveKid =
+      (typeof keyId === 'string' && keyId.trim()) ||
+      (typeof lookupOwn(privateKey, 'kid') === 'string' && lookupOwn(privateKey, 'kid').trim()) ||
+      null;
+    const candidates = effectiveKid
+      ? keys.filter((k) => {
+          const pubKid = lookupOwn(k, 'kid');
+          return !pubKid || pubKid === effectiveKid;
+        })
+      : keys;
+    for (const candidate of candidates) {
+      if (!candidate || typeof candidate !== 'object' || lookupOwn(candidate, 'kty') !== lookupOwn(privateKey, 'kty')) {
+        continue;
+      }
+      try {
+        const pubMaterial = derivePublicJwk(candidate, lookupOwn(candidate, 'kid'));
+        const { alg: _pa, key_ops: _po, use: _pu, kid: _pk, ...verifyMaterial } = pubMaterial;
+        const pubKey = await crypto.subtle.importKey('jwk', verifyMaterial, algorithm, false, ['verify']);
+        if (await crypto.subtle.verify(signParams, pubKey, signature, probe)) {
+          return true;
+        }
+      } catch {
+        // Try remaining keys in JWKS.
+      }
+    }
+    return false;
   } catch {
     return false;
   }

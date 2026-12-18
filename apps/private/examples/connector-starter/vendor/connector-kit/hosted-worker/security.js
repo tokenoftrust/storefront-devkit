@@ -206,7 +206,7 @@ export function createStructuredLogger({
     record.env = env;
     record.tenantId = scrubbed && typeof scrubbed.tenantId === 'string' ? scrubbed.tenantId : null;
     record.installId = scrubbed && typeof scrubbed.installId === 'string' ? scrubbed.installId : null;
-    record.requestId = scrubbed && typeof scrubbed.requestId === 'string' ? scrubbed.requestId : null;
+    record.requestId = scrubbed ? (safeRequestId(scrubbed.requestId) ?? null) : null;
     record.durationMs = scrubbed && typeof scrubbed.durationMs === 'number' && Number.isFinite(scrubbed.durationMs) ? scrubbed.durationMs : null;
     record.outcome = scrubbed && typeof scrubbed.outcome === 'string' ? scrubbed.outcome : null;
     record.errorCode = scrubbed && typeof scrubbed.errorCode === 'string' ? safeCode(scrubbed.errorCode) : null;
