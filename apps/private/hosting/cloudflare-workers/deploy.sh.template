@@ -96,22 +96,30 @@ printf '%s\n' "$DEPLOY_OUT"
 EXPECTED_VERSION_ID="$(printf '%s\n' "$DEPLOY_OUT" | sed -nE 's/.*Current Version ID:[[:space:]]*([0-9a-fA-F-]+).*/\1/p' | tail -n 1 || true)"
 
 if [ -z "$HEALTH_ORIGIN" ]; then
-  HEALTH_ORIGIN="$(printf '%s\n' "$DEPLOY_OUT" | grep -Eo 'https://[a-zA-Z0-9._-]+' | head -n 1 || true)"
+  HEALTH_ORIGIN="$(printf '%s\n' "$DEPLOY_OUT" | grep -Eo 'https://[a-zA-Z0-9-]+\.[a-zA-Z0-9-]+\.workers\.dev' | head -n 1 || true)"
 fi
 
-if [ -n "$HEALTH_ORIGIN" ]; then
-  HEALTH_ORIGIN="${HEALTH_ORIGIN%/}"
-  echo "== Post-deploy GET /health verification =="
-  HEALTH_BODY="$(curl -fsS --max-redirs 0 --max-time 15 "$HEALTH_ORIGIN/health")"
-  node -e '
+if [ -z "$HEALTH_ORIGIN" ]; then
+  echo "Post-deploy verification failed: could not determine Worker origin from deploy output; pass --health-url=https://<worker-host> or set WORKER_HEALTH_ORIGIN." >&2
+  exit 1
+fi
+
+HEALTH_ORIGIN="${HEALTH_ORIGIN%/}"
+echo "== Post-deploy GET /health verification =="
+HEALTH_BODY="$(curl -fsS --max-redirs 0 --max-time 15 "$HEALTH_ORIGIN/health")"
+node -e '
 const data = JSON.parse(process.argv[1]);
 const expectedVersion = process.argv[2] || "";
-if (data.ok !== true || data.jwksReady !== true) {
-  console.error("Post-deploy health check failed:", JSON.stringify({ ok: data.ok, jwksReady: data.jwksReady }));
+if (data.ok !== true || data.jwksReady !== true || data.observability?.analyticsEngine !== true) {
+  console.error("Post-deploy health check failed:", JSON.stringify({
+    ok: data.ok,
+    jwksReady: data.jwksReady,
+    analyticsEngine: data.observability?.analyticsEngine ?? false,
+  }));
   process.exit(1);
 }
-if (expectedVersion && data.cfVersionId && data.cfVersionId !== expectedVersion) {
-  console.error("Version mismatch:", JSON.stringify({ expected: expectedVersion, actual: data.cfVersionId }));
+if (expectedVersion && data.cfVersionId !== expectedVersion) {
+  console.error("Version mismatch:", JSON.stringify({ expected: expectedVersion, actual: data.cfVersionId ?? null }));
   process.exit(1);
 }
 console.log("Deploy verified:", JSON.stringify({
@@ -119,9 +127,6 @@ console.log("Deploy verified:", JSON.stringify({
   env: data.env,
   cfVersionId: data.cfVersionId ?? null,
   jwksReady: data.jwksReady,
-  analyticsEngine: Boolean(data.observability?.analyticsEngine),
+  analyticsEngine: true,
 }));
 ' "$HEALTH_BODY" "$EXPECTED_VERSION_ID"
-else
-  echo "Note: pass --health-url=https://<worker-host> to verify custom-domain /health."
-fi

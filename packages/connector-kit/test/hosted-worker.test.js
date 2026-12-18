@@ -157,7 +157,7 @@ function runAsync(cmd, args, options = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Security primitives (fb-key-eaa8ff2beb302e9e9d1b)
+// 1. Security primitives (redirect refusal, fail-closed scrubbing, own lookups)
 // ---------------------------------------------------------------------------
 
 test('lookupOwn and toOwnMap reject prototype-chain keys', () => {
@@ -215,6 +215,15 @@ test('safeFetch enforces redirect: manual, cancels 3xx bodies, and blocks insecu
       ),
     (err) => err.code === 'origin_not_allowed',
   );
+  // Empty or non-iterable allowedOrigins fails closed (never skips origin restriction)
+  await assert.rejects(
+    () => safeFetch('https://api.example.com/v1/orders', {}, { allowedOrigins: [], fetchImpl: async () => new Response('ok') }),
+    (err) => err.code === 'origin_not_allowed',
+  );
+  await assert.rejects(
+    () => safeFetch('https://api.example.com/v1/orders', {}, { allowedOrigins: null, fetchImpl: async () => new Response('ok') }),
+    (err) => err.code === 'origin_not_allowed',
+  );
 
   // Explicit loopback opt-in succeeds for 200
   const okRes = await safeFetch(
@@ -239,6 +248,12 @@ test('scrubForLog fails closed past depth limit, redacts PII/secrets, and never 
     privateKey: 'super-secret',
     x_api_key: 'key-123',
     d: 'ec-private-d',
+    p: 'rsa-prime-p',
+    q: 'rsa-prime-q',
+    dp: 'rsa-dp',
+    dq: 'rsa-dq',
+    qi: 'rsa-qi',
+    k: 'sym-k',
     jwk: { kty: 'EC', d: 'secret' },
     cookie: 'sid=abc',
     okField: 'keep-me',
@@ -262,6 +277,12 @@ test('scrubForLog fails closed past depth limit, redacts PII/secrets, and never 
   assert.equal(out.privateKey, '[secret]');
   assert.equal(out.x_api_key, '[secret]');
   assert.equal(out.d, '[secret]');
+  assert.equal(out.p, '[secret]');
+  assert.equal(out.q, '[secret]');
+  assert.equal(out.dp, '[secret]');
+  assert.equal(out.dq, '[secret]');
+  assert.equal(out.qi, '[secret]');
+  assert.equal(out.k, '[secret]');
   assert.equal(out.jwk, '[secret]');
   assert.equal(out.cookie, '[secret]');
   assert.equal(out.okField, 'keep-me');
@@ -279,6 +300,7 @@ test('scrubForLog fails closed past depth limit, redacts PII/secrets, and never 
     code: 'provider_failed',
     status: 502,
     requestId: 'req-42',
+    diagnosticRef: 'arbitrary-secret-not-a-tot-ref',
   });
   logger.error('test.failed', err, { tenantId: 'acme.example', installId: 'inst_1', email: 'pii@example.com' });
   assert.equal(lines.length, 1);
@@ -290,6 +312,7 @@ test('scrubForLog fails closed past depth limit, redacts PII/secrets, and never 
   assert.equal(lines[0].email, '[redacted]');
   assert.ok(!JSON.stringify(lines[0]).includes('secret-token'));
   assert.ok(!JSON.stringify(lines[0]).includes('pii@example.com'));
+  assert.ok(!JSON.stringify(lines[0]).includes('arbitrary-secret-not-a-tot-ref'));
   assert.deepEqual(safeErrorSummary(err), Object.assign(Object.create(null), { code: 'provider_failed', status: 502, requestId: 'req-42' }));
 });
 
@@ -385,6 +408,10 @@ test('allowedStorefrontOrigins does not merge defaults when explicitly set; doNa
   assert.equal(resolveAllowedOrigin('https://storefront.tokenoftrust.com', previewOnly), null);
   assert.equal(resolveAllowedOrigin('', previewOnly), null);
   assert.equal(resolveAllowedOrigin(undefined, previewOnly), null);
+  // Malformed explicit allowlist / primary origin fails closed (never falls back to defaults)
+  assert.deepEqual(allowedStorefrontOrigins({ ALLOWED_STOREFRONT_ORIGINS: 'not-a-url' }), []);
+  assert.equal(resolveAllowedOrigin('https://storefront.tokenoftrust.store', { ALLOWED_STOREFRONT_ORIGINS: 'not-a-url' }), null);
+  assert.deepEqual(allowedStorefrontOrigins({ STOREFRONT_ORIGIN: 'missing-scheme.example' }), []);
 
   assert.equal(normalizeInstallEnv('test'), 'test');
   assert.equal(normalizeInstallEnv('production'), 'production');
@@ -524,6 +551,7 @@ test('createHostedWorker + createInstallDurableObject enforce end-to-end securit
     ALLOWED_STOREFRONT_ORIGINS: 'https://storefront.tokenoftrust.store',
     DEFAULT_INSTALL_ENV: 'test',
     APP_PRIVATE_JWK: JSON.stringify(appJwk),
+    TOT_INSTALL_CLIENTS_JSON: JSON.stringify({ inst_mapped: 'cli_mapped' }),
     CF_VERSION_METADATA: { id: 'ver-1234-abcd' },
     APP_USAGE_ANALYTICS: { writeDataPoint: (pt) => analyticsPoints.push(pt) },
     INSTALL_DO: {
@@ -604,6 +632,52 @@ test('createHostedWorker + createInstallDurableObject enforce end-to-end securit
   });
   const evilRes = await worker.fetch(evilReq, env);
   assert.equal(evilRes.status, 403);
+
+  // 4b. Negative RFC 9530 / RFC 9421 checks: missing/mismatched digest -> 400; missing/bad/expired signature -> 401
+  const badDigestRes = await worker.fetch(
+    new Request('https://worker.example.invalid/webhooks?clientId=cli_1', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-digest': 'sha-256=:AAAA:' },
+      body: JSON.stringify({ id: 'evt-d', type: 'com.tokenoftrust.storefront.order.created', tenantid: 'acme.example', appinstallid: 'inst_1', env: 'test' }),
+    }),
+    env,
+  );
+  assert.equal(badDigestRes.status, 400);
+
+  const validBodyBytes = new TextEncoder().encode(JSON.stringify({ id: 'evt-s', type: 'com.tokenoftrust.storefront.order.created', tenantid: 'acme.example', appinstallid: 'inst_1', env: 'test' }));
+  const missingSigRes = await worker.fetch(
+    new Request('https://worker.example.invalid/webhooks?clientId=cli_1', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-digest': await contentDigestFor(validBodyBytes) },
+      body: validBodyBytes,
+    }),
+    env,
+  );
+  assert.equal(missingSigRes.status, 401);
+
+  const expiredReq = await signStorefrontRequest({
+    method: 'POST',
+    url: 'https://worker.example.invalid/webhooks?clientId=cli_1',
+    bodyText: JSON.stringify({ id: 'evt-exp', type: 'com.tokenoftrust.storefront.order.created', tenantid: 'acme.example', appinstallid: 'inst_1', env: 'test' }),
+    signingKey: sfKey,
+    nowMs: nowMs - 10 * 60 * 1000,
+  });
+  const expiredRes = await worker.fetch(expiredReq, env);
+  assert.equal(expiredRes.status, 401);
+
+  // 4c. Cold DO resolves clientId from TOT_INSTALL_CLIENTS_JSON on first request
+  const mappedReq = await signStorefrontRequest({
+    method: 'POST',
+    url: 'https://worker.example.invalid/admin/test-connection',
+    bodyText: JSON.stringify({ tenantId: 'acme.example', installId: 'inst_mapped', env: 'test' }),
+    signingKey: sfKey,
+    nowMs,
+  });
+  const mappedRes = await worker.fetch(mappedReq, env);
+  assert.equal(mappedRes.status, 200);
+  const mappedBody = await mappedRes.json();
+  assert.equal(mappedBody.ok, true);
+  credFetches = 0; // reset counter for subsequent assertions
 
   // 5. Unsigned x-tot-client-id header is NEVER accepted when ?clientId is omitted
   const noClientBody = JSON.stringify({
@@ -889,6 +963,13 @@ exit 1
     });
     assert.equal(depRes.status, 0, depRes.stderr);
     assert.match(depRes.stdout, /Deploy verified/);
+
+    // 4b. deploy.sh fails closed when neither --health-url nor a workers.dev URL is present
+    const noUrlDeploy = await runAsync(join(repo, 'scripts/deploy.sh'), ['--env=preview'], {
+      env: { PATH: process.env.PATH, CLOUDFLARE_API_TOKEN: 'stub-tok', WRANGLER_BIN: stubWrangler },
+    });
+    assert.equal(noUrlDeploy.status, 1);
+    assert.match(noUrlDeploy.stderr, /could not determine Worker origin/);
 
     // 5. Missing top-level guard refuses deploy
     writeFileSync(join(repo, 'wrangler.toml'), validWrangler.replace('tot-app-demo-unconfigured-do-not-deploy', 'tot-app-demo'));

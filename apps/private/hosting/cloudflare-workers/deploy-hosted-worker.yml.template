@@ -50,19 +50,29 @@ jobs:
         if: hashFiles('package-lock.json') != ''
         run: npm ci
 
-      # Optional: assume an AWS OIDC role to fetch CLOUDFLARE_API_TOKEN from Parameter Store
-      # or inject CLOUDFLARE_API_TOKEN directly as a GitHub Environment secret.
+      # Optional: assume a cloud OIDC role to fetch CLOUDFLARE_API_TOKEN from Parameter Store
+      # (when vars.DEPLOY_OIDC_ROLE_ARN and vars.CF_API_TOKEN_SSM_PARAM are configured).
+      # Otherwise configure CLOUDFLARE_API_TOKEN directly as a GitHub Environment secret.
       - name: Configure cloud OIDC credentials (optional)
-        if: vars.DEPLOY_OIDC_ROLE_ARN != ''
+        if: vars.DEPLOY_OIDC_ROLE_ARN != '' && inputs.dry_run != true
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.DEPLOY_OIDC_ROLE_ARN }}
           aws-region: ${{ vars.DEPLOY_AWS_REGION || 'us-east-1' }}
 
+      - name: Resolve CLOUDFLARE_API_TOKEN from Parameter Store (optional OIDC path)
+        if: vars.DEPLOY_OIDC_ROLE_ARN != '' && vars.CF_API_TOKEN_SSM_PARAM != '' && inputs.dry_run != true
+        env:
+          CF_API_TOKEN_SSM_PARAM: ${{ vars.CF_API_TOKEN_SSM_PARAM }}
+        run: |
+          TOKEN="$(aws ssm get-parameter --name "$CF_API_TOKEN_SSM_PARAM" --with-decryption --query Parameter.Value --output text)"
+          echo "::add-mask::$TOKEN"
+          echo "CLOUDFLARE_API_TOKEN=$TOKEN" >> "$GITHUB_ENV"
+
       - name: Run standardized deploy script
         env:
           CI: "1"
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ env.CLOUDFLARE_API_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
           WORKER_HEALTH_ORIGIN: ${{ vars.WORKER_HEALTH_ORIGIN }}
         run: |
           if [ "${{ inputs.dry_run }}" = "true" ]; then

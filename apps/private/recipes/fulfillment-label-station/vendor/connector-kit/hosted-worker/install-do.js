@@ -127,15 +127,16 @@ export class HostedInstallDO {
     return next;
   }
 
-  resolveClientId(meta, signedClientId) {
+  resolveClientId(meta, signedClientId, incomingInstallId) {
     if (typeof signedClientId === 'string' && signedClientId.trim()) {
       return signedClientId.trim();
     }
     if (typeof meta?.clientId === 'string' && meta.clientId.trim()) {
       return meta.clientId.trim();
     }
+    const installId = (typeof incomingInstallId === 'string' && incomingInstallId.trim()) || meta?.installId || '';
     const map = parseJsonObjectSafe(this.env.TOT_INSTALL_CLIENTS_JSON);
-    const mapped = meta?.installId ? lookupOwn(map, meta.installId) : undefined;
+    const mapped = installId ? lookupOwn(map, installId) : undefined;
     if (typeof mapped === 'string' && mapped.trim()) {
       return mapped.trim();
     }
@@ -259,7 +260,7 @@ export class HostedInstallDO {
     const webhookEndpoint = request.headers.get('x-tot-webhook-endpoint') || '';
 
     const prevMeta = await this.loadMeta();
-    const clientId = this.resolveClientId(prevMeta, signedClientId);
+    const clientId = this.resolveClientId(prevMeta, signedClientId, installId);
     const meta = await this.saveMeta({
       storefrontOrigin,
       tenantId,
@@ -408,7 +409,7 @@ export class HostedInstallDO {
     const body = parseJsonObjectSafe(rawText) ?? {};
     const storefrontOrigin = request.headers.get('x-tot-storefront-origin') || body.storefrontOrigin || '';
     const prevMeta = await this.loadMeta();
-    const clientId = this.resolveClientId(prevMeta, body.clientId);
+    const clientId = this.resolveClientId(prevMeta, body.clientId, body.installId);
     const meta = await this.saveMeta({
       storefrontOrigin,
       tenantId: body.tenantId,
@@ -447,7 +448,7 @@ export class HostedInstallDO {
     const body = parseJsonObjectSafe(rawText) ?? {};
     const storefrontOrigin = request.headers.get('x-tot-storefront-origin') || body.storefrontOrigin || '';
     const prevMeta = await this.loadMeta();
-    const clientId = this.resolveClientId(prevMeta, body.clientId);
+    const clientId = this.resolveClientId(prevMeta, body.clientId, body.installId);
     const meta = await this.saveMeta({
       storefrontOrigin,
       tenantId: body.tenantId,

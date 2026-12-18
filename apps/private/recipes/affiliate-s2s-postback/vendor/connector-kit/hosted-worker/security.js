@@ -10,7 +10,7 @@ const DEFAULT_FETCH_TIMEOUT_MS = 20_000;
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 const PII_KEYS = /email|phone|identifier|shipto|recipient|address|postal|name$|company|line[12]|city|region|country|zip|street|^dob$|birth|^ip$/i;
-const SECRET_KEYS = /secret|token|authorization|password|privatekey|^jwk$|cookie|bearer|apikey|xapikey|credential|sessionid|accesskey|^d$/i;
+const SECRET_KEYS = /secret|token|authorization|password|privatekey|^jwk$|cookie|bearer|apikey|xapikey|credential|sessionid|accesskey|^d$|^p$|^q$|^dp$|^dq$|^qi$|^oth$|^k$/i;
 
 /**
  * Own-property dictionary lookup immune to prototype-chain keys
@@ -63,9 +63,12 @@ export async function safeFetch(
   if (parsed.protocol !== 'https:' && !(allowLoopbackHttp && isLoopback)) {
     throw new TransportError({ code: 'insecure_url', retryable: false });
   }
-  if (Array.isArray(allowedOrigins) && allowedOrigins.length > 0) {
+  if (allowedOrigins !== undefined) {
+    if (!Array.isArray(allowedOrigins) && !(allowedOrigins && typeof allowedOrigins[Symbol.iterator] === 'function')) {
+      throw new TransportError({ code: 'origin_not_allowed', retryable: false });
+    }
     const normalized = new Set(
-      allowedOrigins
+      [...allowedOrigins]
         .map((o) => {
           try {
             return new URL(String(o)).origin;
@@ -75,7 +78,7 @@ export async function safeFetch(
         })
         .filter(Boolean),
     );
-    if (!normalized.has(parsed.origin)) {
+    if (normalized.size === 0 || !normalized.has(parsed.origin)) {
       throw new TransportError({ code: 'origin_not_allowed', retryable: false });
     }
   }
@@ -153,9 +156,10 @@ export function safeErrorSummary(err) {
   const rawStatus = ownDataProp(err, 'status');
   const status = typeof rawStatus === 'number' && Number.isInteger(rawStatus) ? rawStatus : undefined;
   const requestId = safeRequestId(ownDataProp(err, 'requestId'));
-  const diagnosticRef =
-    ownDataProp(err, 'diagnosticRef') ??
-    extractDiagnosticRef({ get: () => null }, { diagnosticRef: ownDataProp(err, 'diagnostic_ref') });
+  const diagnosticRef = extractDiagnosticRef(
+    { get: () => null },
+    { diagnosticRef: ownDataProp(err, 'diagnosticRef'), diagnostic_ref: ownDataProp(err, 'diagnostic_ref') },
+  );
   const summary = Object.create(null);
   summary.code = code;
   if (status !== undefined) summary.status = status;

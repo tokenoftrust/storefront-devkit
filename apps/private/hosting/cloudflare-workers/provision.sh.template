@@ -126,14 +126,18 @@ else
 fi
 
 if [ -z "$HEALTH_ORIGIN" ]; then
-  HEALTH_ORIGIN="$(printf '%s\n' "$DEPLOY_OUT" | grep -Eo 'https://[a-zA-Z0-9._-]+' | head -n 1 || true)"
+  HEALTH_ORIGIN="$(printf '%s\n' "$DEPLOY_OUT" | grep -Eo 'https://[a-zA-Z0-9-]+\.[a-zA-Z0-9-]+\.workers\.dev' | head -n 1 || true)"
 fi
 
-if [ -n "$HEALTH_ORIGIN" ]; then
-  HEALTH_ORIGIN="${HEALTH_ORIGIN%/}"
-  echo "== Verify live GET /health and GET /.well-known/jwks.json =="
-  HEALTH_BODY="$(curl -fsS --max-redirs 0 --max-time 15 "$HEALTH_ORIGIN/health")"
-  node -e '
+if [ -z "$HEALTH_ORIGIN" ]; then
+  echo "Provisioning verification failed: could not determine Worker origin from deploy output; pass --health-url=https://<worker-host> or set WORKER_HEALTH_ORIGIN." >&2
+  exit 1
+fi
+
+HEALTH_ORIGIN="${HEALTH_ORIGIN%/}"
+echo "== Verify live GET /health and GET /.well-known/jwks.json =="
+HEALTH_BODY="$(curl -fsS --max-redirs 0 --max-time 15 "$HEALTH_ORIGIN/health")"
+node -e '
 const data = JSON.parse(process.argv[1]);
 if (data.ok !== true || data.jwksReady !== true) {
   console.error("Health check failed:", JSON.stringify({ ok: data.ok, jwksReady: data.jwksReady, keyCount: data.keyCount }));
@@ -142,8 +146,8 @@ if (data.ok !== true || data.jwksReady !== true) {
 console.log("Health verified:", JSON.stringify({ service: data.service, env: data.env, cfVersionId: data.cfVersionId ?? null, jwksReady: data.jwksReady, keyCount: data.keyCount }));
 ' "$HEALTH_BODY"
 
-  JWKS_BODY="$(curl -fsS --max-redirs 0 --max-time 15 "$HEALTH_ORIGIN/.well-known/jwks.json")"
-  node -e '
+JWKS_BODY="$(curl -fsS --max-redirs 0 --max-time 15 "$HEALTH_ORIGIN/.well-known/jwks.json")"
+node -e '
 const jwks = JSON.parse(process.argv[1]);
 if (!Array.isArray(jwks.keys) || jwks.keys.length < 1) {
   console.error("JWKS check failed: expected at least one public key");
@@ -157,6 +161,3 @@ for (const k of jwks.keys) {
 }
 console.log("JWKS verified: keyCount=" + jwks.keys.length);
 ' "$JWKS_BODY"
-else
-  echo "Note: pass --health-url=https://<worker-host> to verify custom-domain /health and /.well-known/jwks.json."
-fi

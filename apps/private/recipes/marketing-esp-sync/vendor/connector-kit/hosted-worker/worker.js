@@ -45,16 +45,15 @@ function normalizeUrlOrigin(raw) {
  * (never merges hardcoded preview+production defaults across environments).
  */
 export function allowedStorefrontOrigins(env = {}) {
-  const explicitList =
-    typeof env.ALLOWED_STOREFRONT_ORIGINS === 'string' && env.ALLOWED_STOREFRONT_ORIGINS.trim()
-      ? env.ALLOWED_STOREFRONT_ORIGINS.split(',').map((s) => normalizeUrlOrigin(s)).filter(Boolean)
-      : [];
-  if (explicitList.length > 0) {
+  if (typeof env.ALLOWED_STOREFRONT_ORIGINS === 'string' && env.ALLOWED_STOREFRONT_ORIGINS.trim() !== '') {
+    const explicitList = env.ALLOWED_STOREFRONT_ORIGINS.split(',').map((s) => normalizeUrlOrigin(s)).filter(Boolean);
+    // Fail closed if ALLOWED_STOREFRONT_ORIGINS is explicitly configured but malformed.
     return [...new Set(explicitList)];
   }
-  const primary = normalizeUrlOrigin(env.STOREFRONT_ORIGIN);
-  if (primary) {
-    return [primary];
+  if (typeof env.STOREFRONT_ORIGIN === 'string' && env.STOREFRONT_ORIGIN.trim() !== '') {
+    const primary = normalizeUrlOrigin(env.STOREFRONT_ORIGIN);
+    // Fail closed if STOREFRONT_ORIGIN is explicitly configured but malformed.
+    return primary ? [primary] : [];
   }
   return [...DEFAULT_ALLOWED_ORIGINS];
 }
