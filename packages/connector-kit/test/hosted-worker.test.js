@@ -1518,6 +1518,20 @@ exit 1
       });
       assert.equal(multiGuardProv.status, 1);
     }
+
+    // 5c. Valid TOML \UXXXXXXXX unicode escape in a quoted key alongside valid root guard MUST pass
+    writeFileSync(
+      join(repo, 'wrangler.toml'),
+      'name = "tot-app-demo-unconfigured-do-not-deploy"\nvars."A\\U0000003DB" = "ok"\nmain = "worker/index.mjs"\n',
+    );
+    const unicodeGuardDeploy = await runAsync(join(repo, 'scripts/deploy.sh'), ['--env=preview', '--dry-run'], {
+      env: { PATH: process.env.PATH, WRANGLER_BIN: stubWrangler },
+    });
+    assert.equal(unicodeGuardDeploy.status, 0, unicodeGuardDeploy.stderr);
+    const unicodeGuardProv = await runAsync(join(repo, 'scripts/provision.sh'), ['--env=preview', '--dry-run'], {
+      env: { PATH: process.env.PATH },
+    });
+    assert.equal(unicodeGuardProv.status, 0, unicodeGuardProv.stderr);
   } finally {
     await new Promise((r) => server.close(r));
   }

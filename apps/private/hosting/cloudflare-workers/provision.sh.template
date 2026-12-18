@@ -97,6 +97,33 @@ function skipValue() {
   }
   while (i < n && src[i] !== "\n" && src[i] !== "\r" && src[i] !== "#") i++;
 }
+function decodeBasic(raw) {
+  const inner = raw.slice(1, -1);
+  let out = "";
+  for (let j = 0; j < inner.length; j++) {
+    if (inner[j] !== "\\") { out += inner[j]; continue; }
+    const esc = inner[++j];
+    if (esc === "b") out += "\b";
+    else if (esc === "t") out += "\t";
+    else if (esc === "n") out += "\n";
+    else if (esc === "f") out += "\f";
+    else if (esc === "r") out += "\r";
+    else if (esc === "e") out += "\x1b";
+    else if (esc === "\"" || esc === "\\") out += esc;
+    else if (esc === "u" || esc === "U") {
+      const len = esc === "u" ? 4 : 8;
+      const hex = inner.slice(j + 1, j + 1 + len);
+      if (hex.length !== len || !/^[0-9a-fA-F]+$/.test(hex)) process.exit(1);
+      const cp = parseInt(hex, 16);
+      if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) process.exit(1);
+      out += String.fromCodePoint(cp);
+      j += len;
+    } else {
+      process.exit(1);
+    }
+  }
+  return out;
+}
 function readKey() {
   const parts = [];
   while (i < n) {
@@ -106,7 +133,7 @@ function readKey() {
       if (src.slice(i, i + 3) === src[i] + src[i] + src[i]) process.exit(1);
       skipString();
       const raw = src.slice(start, i);
-      parts.push(raw[0] === "\"" ? JSON.parse(raw) : raw.slice(1, -1));
+      parts.push(raw[0] === "\"" ? decodeBasic(raw) : raw.slice(1, -1));
     } else {
       const start = i;
       while (i < n && /[A-Za-z0-9_-]/.test(src[i])) i++;
@@ -136,7 +163,7 @@ while (i < n) {
     if (src.slice(i, i + 3) === "\"\"\"" || src.slice(i, i + 3) === SQ + SQ + SQ) process.exit(1);
     skipString();
     const rawLit = src.slice(valStart, i);
-    const val = rawLit[0] === "\"" ? JSON.parse(rawLit) : rawLit.slice(1, -1);
+    const val = rawLit[0] === "\"" ? decodeBasic(rawLit) : rawLit.slice(1, -1);
     names.push(val);
   } else {
     skipValue();

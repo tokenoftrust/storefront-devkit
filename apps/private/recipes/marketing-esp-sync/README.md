@@ -1,6 +1,6 @@
 # Marketing ESP sync
 
-**Contract pin:** `private-apps@1.8.1` (`connector-kit` `1.3.0`; see [`PIN.json`](./PIN.json)).
+**Contract pin:** `private-apps@1.8.1` (`connector-kit` `1.4.0`; see [`PIN.json`](./PIN.json)).
 
 A reference marketing ESP consent, abandoned-cart, order-completion, and opt-out adapter covering
 both **email-only ESP connectors** (such as Brevo REST v3) and **gated SMS recovery** flows:
