@@ -33,16 +33,48 @@ export function vendorTargets(root = ROOT) {
   });
 }
 
+/** Walk `dir` using lstatSync (never following symlinks), returning POSIX-normalized relative paths. */
+function walkEntries(dir, prefix = '') {
+  const files = [];
+  const dirs = [];
+  const symlinks = [];
+  if (!existsSync(dir)) return { files, dirs, symlinks };
+  for (const name of readdirSync(dir).sort()) {
+    const rel = prefix ? `${prefix}/${name}` : name;
+    const full = join(dir, name);
+    const stat = lstatSync(full);
+    if (stat.isSymbolicLink()) {
+      symlinks.push(rel);
+    } else if (stat.isDirectory()) {
+      dirs.push(rel);
+      const nested = walkEntries(full, rel);
+      files.push(...nested.files);
+      dirs.push(...nested.dirs);
+      symlinks.push(...nested.symlinks);
+    } else if (stat.isFile()) {
+      files.push(rel);
+    } else {
+      symlinks.push(rel);
+    }
+  }
+  return { files: files.sort(), dirs: dirs.sort(), symlinks: symlinks.sort() };
+}
+
 function listFiles(dir) {
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir, { recursive: true }).filter((p) => lstatSync(join(dir, p)).isFile()).sort();
+  return walkEntries(dir).files;
 }
 
 /** Human-readable differences between the kit source and one vendored copy; empty when identical. */
 export function diffCopy(copyDir, srcDir = KIT_SRC) {
-  const want = listFiles(srcDir);
-  const have = listFiles(copyDir).filter((f) => f !== MANIFEST_NAME);
+  const srcWalk = walkEntries(srcDir);
+  if (srcWalk.symlinks.length > 0) {
+    return srcWalk.symlinks.map((s) => `symlink ${s}`);
+  }
+  const copyWalk = walkEntries(copyDir);
+  const want = srcWalk.files;
+  const have = copyWalk.files.filter((f) => f !== MANIFEST_NAME);
   const problems = [];
+  for (const s of copyWalk.symlinks) problems.push(`symlink ${s}`);
   for (const f of want) {
     if (!have.includes(f)) problems.push(`missing ${f}`);
     else if (!readFileSync(join(srcDir, f)).equals(readFileSync(join(copyDir, f)))) problems.push(`differs ${f}`);
@@ -106,8 +138,8 @@ function canonical(path) {
 /**
  * Refuse a destination vendoring could damage. Vendoring never deletes anything: it writes the kit's
  * own files over the destination. So the destination must not be the kit source, an ancestor or
- * descendant of it (compared after resolving symlinks), nor hold ANY file or directory whose name is
- * not one of the kit's files, since a same-named neighbour (say `app.js`) is not provably ours.
+ * descendant of it (compared after resolving symlinks), nor hold ANY symlink or file/directory
+ * outside the kit's own tree.
  * An empty, missing or existing kit-only copy (older versions of the same files) is accepted.
  */
 export function assertVendorTarget(target, srcDir = KIT_SRC, { adopt = false } = {}) {
@@ -117,28 +149,37 @@ export function assertVendorTarget(target, srcDir = KIT_SRC, { adopt = false } =
     throw new Error(`refusing to vendor into ${target}: it is, contains or is inside the kit source`);
   }
   if (!existsSync(dest)) return;
-  if (!statSync(dest).isDirectory()) throw new Error(`refusing to vendor into ${target}: not a directory`);
-  const known = new Set(listFiles(srcDir));
-  const all = readdirSync(dest, { withFileTypes: true });
-  const manifestEntry = all.find((e) => e.name === MANIFEST_NAME);
-  if (manifestEntry && !manifestEntry.isFile()) {
+  if (!lstatSync(dest).isDirectory()) throw new Error(`refusing to vendor into ${target}: not a directory`);
+
+  const srcWalk = walkEntries(srcDir);
+  const knownFiles = new Set(srcWalk.files);
+  const knownDirs = new Set(srcWalk.dirs);
+
+  const manifestPath = join(dest, MANIFEST_NAME);
+  if (existsSync(manifestPath) && !lstatSync(manifestPath).isFile()) {
     throw new Error(`refusing to vendor into ${target}: ${MANIFEST_NAME} is not a regular file`);
   }
-  const entries = all.filter((e) => e.name !== MANIFEST_NAME);
-  const strangers = entries.filter((e) => !(e.isFile() && known.has(e.name)));
-  if (strangers.length > 0) {
-    throw new Error(`refusing to replace ${target}: it holds ${strangers.map((e) => e.name).slice(0, 3).join(', ')}, which is not part of connector-kit; pass an empty or kit-only directory`);
+
+  const destWalk = walkEntries(dest);
+  if (destWalk.symlinks.length > 0) {
+    throw new Error(`refusing to replace ${target}: it holds ${destWalk.symlinks.slice(0, 3).join(', ')}, which is not part of connector-kit; pass an empty or kit-only directory`);
   }
-  // A kit-named file is ours only when its bytes are the current kit file or an unmodified file of a
-  // prior vendoring (recorded in the manifest we wrote then). Anything else may be a consumer's own
-  // file that shares a name (say index.js): refuse unless the caller adopts the directory explicitly.
+  const strangerDirs = destWalk.dirs.filter((d) => !knownDirs.has(d));
+  const destFiles = destWalk.files.filter((f) => f !== MANIFEST_NAME);
+  const strangerFiles = destFiles.filter((f) => !knownFiles.has(f));
+  const strangers = [...strangerDirs, ...strangerFiles];
+  if (strangers.length > 0) {
+    throw new Error(`refusing to replace ${target}: it holds ${strangers.slice(0, 3).join(', ')}, which is not part of connector-kit; pass an empty or kit-only directory`);
+  }
+
   const prior = readManifest(dest);
-  const unowned = entries.filter((e) => {
-    const have = sha256(readFileSync(join(dest, e.name)));
-    return have !== sha256(readFileSync(join(srcDir, e.name))) && prior[e.name] !== have;
+  const unowned = destFiles.filter((rel) => {
+    const have = sha256(readFileSync(join(dest, rel)));
+    const priorHash = Object.hasOwn(prior, rel) ? prior[rel] : undefined;
+    return have !== sha256(readFileSync(join(srcDir, rel))) && priorHash !== have;
   });
   if (unowned.length > 0 && !adopt) {
-    throw new Error(`refusing to overwrite ${target}: ${unowned.map((e) => e.name).slice(0, 3).join(', ')} is not provably a connector-kit file (no matching manifest entry); move it away, or pass --adopt if this directory is an old kit copy`);
+    throw new Error(`refusing to overwrite ${target}: ${unowned.slice(0, 3).join(', ')} is not provably a connector-kit file (no matching manifest entry); move it away, or pass --adopt if this directory is an old kit copy`);
   }
 }
 
@@ -146,9 +187,10 @@ const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 function readManifest(dir) {
   try {
-    return JSON.parse(readFileSync(join(dir, MANIFEST_NAME), 'utf8')).files ?? {};
+    const files = JSON.parse(readFileSync(join(dir, MANIFEST_NAME), 'utf8')).files;
+    return files && typeof files === 'object' && !Array.isArray(files) ? files : Object.create(null);
   } catch {
-    return {};
+    return Object.create(null);
   }
 }
 
@@ -181,32 +223,54 @@ export function syncAll(root = ROOT, options = {}) {
   return targets;
 }
 
+function parseCliArgs(args) {
+  let to;
+  let check = false;
+  let manifest = false;
+  let adopt = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--check') check = true;
+    else if (arg === '--manifest') manifest = true;
+    else if (arg === '--adopt') adopt = true;
+    else if (arg === '--to') {
+      const next = args[i + 1];
+      if (!next || next.startsWith('--')) throw new Error('--to needs a directory');
+      to = next;
+      i += 1;
+    } else {
+      throw new Error(`unknown argument: ${arg}`);
+    }
+  }
+  return { to, check, manifest, adopt };
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const args = process.argv.slice(2);
-  const toIndex = args.indexOf('--to');
-  const to = toIndex >= 0 ? args[toIndex + 1] : undefined;
-  if (toIndex >= 0 && !to) {
-    console.error('--to needs a directory');
+  let opts;
+  try {
+    opts = parseCliArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(err.message);
     process.exit(2);
   }
-  if (args.includes('--manifest')) {
+  if (opts.manifest) {
     console.log(JSON.stringify(kitManifest(), null, 2));
-  } else if (to && args.includes('--check')) {
-    const problems = diffCopy(resolve(to));
+  } else if (opts.to && opts.check) {
+    const problems = diffCopy(resolve(opts.to));
     if (problems.length > 0) {
-      console.error(`${to} differs from packages/connector-kit/src:\n${problems.map((p) => `  ${p}`).join('\n')}`);
-      console.error(`run: node packages/connector-kit/scripts/vendor.mjs --to ${to}`);
+      console.error(`${opts.to} differs from packages/connector-kit/src:\n${problems.map((p) => `  ${p}`).join('\n')}`);
+      console.error(`run: node packages/connector-kit/scripts/vendor.mjs --to ${opts.to}`);
       process.exit(1);
     }
-    console.log(`${to} matches connector-kit ${kitManifest().version}`);
-  } else if (to) {
+    console.log(`${opts.to} matches connector-kit ${kitManifest().version}`);
+  } else if (opts.to) {
     try {
-      console.log(`vendored connector-kit ${kitManifest().version} into ${vendorTo(to, KIT_SRC, { adopt: args.includes('--adopt') })}`);
+      console.log(`vendored connector-kit ${kitManifest().version} into ${vendorTo(opts.to, KIT_SRC, { adopt: opts.adopt })}`);
     } catch (err) {
       console.error(err.message);
       process.exit(2);
     }
-  } else if (args.includes('--check')) {
+  } else if (opts.check) {
     const problems = checkAll();
     if (problems.length > 0) {
       console.error(`vendored connector-kit differs from packages/connector-kit/src:\n${problems.map((p) => `  ${p}`).join('\n')}`);
@@ -216,7 +280,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.log(`vendored connector-kit is in sync (${vendorTargets().length} apps)`);
   } else {
     try {
-      for (const t of syncAll(ROOT, { adopt: args.includes('--adopt') })) console.log(`vendored ${relative(ROOT, t)}`);
+      for (const t of syncAll(ROOT, { adopt: opts.adopt })) console.log(`vendored ${relative(ROOT, t)}`);
     } catch (err) {
       console.error(err.message);
       process.exit(2);

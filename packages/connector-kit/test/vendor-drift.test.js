@@ -41,9 +41,17 @@ test('every vendored copy equals packages/connector-kit/src', () => {
   assert.deepEqual(checkAll(), []);
 });
 
+function relativeFiles(dir) {
+  return files(dir).map((f) => relative(dir, f).split('\\').join('/')).sort();
+}
+
 test('a drifted copy is reported by file', () => {
   const copy = mkdtempSync(join(tmpdir(), 'kit-copy-'));
-  for (const f of readdirSync(SRC)) writeFileSync(join(copy, f), readFileSync(join(SRC, f)));
+  for (const rel of relativeFiles(SRC)) {
+    const dest = join(copy, rel);
+    mkdirSync(join(dest, '..'), { recursive: true });
+    writeFileSync(dest, readFileSync(join(SRC, rel)));
+  }
   assert.deepEqual(diffCopy(copy), []);
   writeFileSync(join(copy, 'api.js'), `${readFileSync(join(SRC, 'api.js'), 'utf8')}\n// edited`);
   writeFileSync(join(copy, 'extra.js'), '');
@@ -52,11 +60,23 @@ test('a drifted copy is reported by file', () => {
 
 test('kitManifest lists every source file with a sha256 and a stable digest', () => {
   const manifest = kitManifest();
-  assert.deepEqual(Object.keys(manifest.files), readdirSync(SRC).sort());
+  assert.deepEqual(Object.keys(manifest.files), relativeFiles(SRC));
   assert.match(manifest.digest, /^[0-9a-f]{64}$/);
   assert.equal(manifest.version, JSON.parse(readFileSync(join(SRC, '..', 'package.json'), 'utf8')).version);
   assert.deepEqual(kitManifest(), manifest);
   assert.equal(manifest.files['index.d.ts'].sha256, createHash('sha256').update(readFileSync(join(SRC, 'index.d.ts'))).digest('hex'));
+  assert.ok(manifest.files['hosted-worker/index.js'], 'manifest includes nested hosted-worker files');
+});
+
+test('--to refuses unknown CLI flags and diffCopy flags symlinks', () => {
+  const script = join(ROOT, 'packages/connector-kit/scripts/vendor.mjs');
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  assert.equal(run('--bogus-flag').status, 2);
+  const copy = join(mkdtempSync(join(tmpdir(), 'kit-sym-')), 'vendor');
+  assert.equal(run('--to', copy).status, 0);
+  symlinkSync(join(SRC, 'api.js'), join(copy, 'link.js'));
+  assert.ok(diffCopy(copy).some((p) => p.includes('symlink link.js')));
+  assert.equal(run('--to', copy, '--check').status, 1);
 });
 
 test('--to vendors into any directory and --to --check reports drift, without touching the repo', () => {

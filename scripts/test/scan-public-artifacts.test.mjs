@@ -251,3 +251,39 @@ test('hosting guides, examples, connector recipes, tools, and README are scanned
   assert.ok(findings.some(f => f.path === 'apps/private/recipes/inventory-sync-wms/README.md' && f.reason === 'NON_EXAMPLE_DOMAIN'));
   assert.ok(findings.some(f => f.path === 'tools/sku-diff.mjs' && f.reason === 'NON_EXAMPLE_DOMAIN'));
 });
+
+test('hosted-worker provider-credentials allowance is exact and rejects subpaths, suffixes, account_id, and home paths', () => {
+  assert.ok(REQUIRED_DIRECTORIES.includes('packages/connector-kit/src'));
+  for (const r of ['accounting-erp-sync', 'odoo-erp-bridge', 'pos-inventory-sync']) {
+    assert.ok(REQUIRED_DIRECTORIES.includes(`apps/private/recipes/${r}/vendor/connector-kit`));
+  }
+  // Exact documented endpoint is permitted only in hosted-worker kit, exact vendored targets, and Cloudflare hosting docs.
+  assert.deepEqual(
+    scanText('packages/connector-kit/src/hosted-worker/tot-worker.js', "const p = '/api/apps/internal/provider-credentials';\n"),
+    [],
+  );
+  assert.deepEqual(
+    scanText('apps/private/recipes/accounting-erp-sync/vendor/connector-kit/hosted-worker/tot-worker.js', "const p = '/api/apps/internal/provider-credentials';\n"),
+    [],
+  );
+  assert.deepEqual(
+    scanText('apps/private/hosting/cloudflare-workers/README.md', 'GET `/api/apps/internal/provider-credentials?provider=<slug>`\n'),
+    [],
+  );
+  // Disallowed outside hosted-worker / Cloudflare hosting docs, including arbitrary nested vendor paths.
+  reason("const p = '/api/apps/internal/provider-credentials';", 'INTERNAL_ROUTE', 'apps/private/README.md');
+  reason("const p = '/api/apps/internal/provider-credentials';", 'INTERNAL_ROUTE', 'apps/private/recipes/marketing-esp-sync/nested/vendor/connector-kit/hosted-worker/tot-worker.js');
+  reason("const p = '/api/apps/internal/provider-credentials';", 'INTERNAL_ROUTE', 'apps/private/recipes/unknown-app/vendor/connector-kit/hosted-worker/tot-worker.js');
+  // Subpaths, hyphen suffixes, and same-line second internal routes MUST fail closed.
+  reason("const p = '/api/apps/internal/provider-credentials/rotate';", 'INTERNAL_ROUTE', 'packages/connector-kit/src/hosted-worker/tot-worker.js');
+  reason("const p = '/api/apps/internal/provider-credentials-admin';", 'INTERNAL_ROUTE', 'packages/connector-kit/src/hosted-worker/tot-worker.js');
+  reason(
+    "const a = '/api/apps/internal/provider-credentials'; const b = '/api/apps/internal/secrets';",
+    'INTERNAL_ROUTE',
+    'packages/connector-kit/src/hosted-worker/tot-worker.js',
+  );
+  // Real 32-hex Cloudflare account_id and local home-directory paths fail closed.
+  reason('account_id = "0123456789abcdef0123456789abcdef"', 'INTERNAL_RESOURCE', 'apps/private/hosting/cloudflare-workers/wrangler.toml.template');
+  reason('WRANGLER_BIN="/Users/exampledev/src/app/node_modules/.bin/wrangler"', 'INTERNAL_RESOURCE', 'apps/private/hosting/cloudflare-workers/deploy.sh.template');
+  reason('WRANGLER_BIN="/home/exampledev/src/app/node_modules/.bin/wrangler"', 'INTERNAL_RESOURCE', 'apps/private/hosting/cloudflare-workers/deploy.sh.template');
+});

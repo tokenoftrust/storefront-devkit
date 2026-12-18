@@ -1,0 +1,99 @@
+# Cloudflare Worker + Durable Object configuration template for a hosted
+# multi-tenant Storefront Private App connector.
+#
+# Copy to your connector repo as `wrangler.toml` and replace `<slug>`, `<AppInstallDO>`,
+# `<app-id>`, and `<your-cloudflare-account-id>`.
+#
+# Always deploy via `./scripts/deploy.sh --env=<preview|production>`
+# (never bare `wrangler deploy`).
+
+# Top-level deploy footgun guard: refuses bare `wrangler deploy` without `--env`.
+name = "tot-app-<slug>-unconfigured-do-not-deploy"
+main = "worker/index.mjs"
+compatibility_date = "2025-02-01"
+compatibility_flags = ["nodejs_compat"]
+account_id = "<your-cloudflare-account-id>"
+workers_dev = false
+
+[observability]
+enabled = true
+
+[version_metadata]
+binding = "CF_VERSION_METADATA"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["<AppInstallDO>"]
+
+# ---------------------------------------------------------------------------
+# Preview environment (`--env=preview`)
+# Named Cloudflare environments do NOT inherit top-level bindings, so
+# durable_objects, analytics_engine_datasets, and version_metadata are
+# declared explicitly in each environment block.
+# ---------------------------------------------------------------------------
+[env.preview]
+name = "tot-app-<slug>-preview"
+workers_dev = true
+
+[env.preview.observability]
+enabled = true
+
+[env.preview.version_metadata]
+binding = "CF_VERSION_METADATA"
+
+[env.preview.vars]
+APP_SLUG = "<slug>"
+APP_ID = "<app-id>"
+COST_CENTER = "storefront-hosted-apps"
+OWNER_TEAM = "storefront-platform"
+WORKER_ENV = "preview"
+STOREFRONT_ORIGIN = "https://storefront.tokenoftrust.store"
+ALLOWED_STOREFRONT_ORIGINS = "https://storefront.tokenoftrust.store"
+DEFAULT_INSTALL_ENV = "test"
+CREDENTIAL_CACHE_TTL_MS = "60000"
+
+[[env.preview.durable_objects.bindings]]
+name = "INSTALL_DO"
+class_name = "<AppInstallDO>"
+
+[[env.preview.analytics_engine_datasets]]
+binding = "APP_USAGE_ANALYTICS"
+dataset = "storefront_hosted_app_usage"
+
+[env.preview.triggers]
+crons = ["*/5 * * * *"]
+
+# ---------------------------------------------------------------------------
+# Production environment (`--env=production`)
+# ---------------------------------------------------------------------------
+[env.production]
+name = "tot-app-<slug>"
+workers_dev = false
+
+[env.production.observability]
+enabled = true
+
+[env.production.version_metadata]
+binding = "CF_VERSION_METADATA"
+
+[env.production.vars]
+APP_SLUG = "<slug>"
+APP_ID = "<app-id>"
+COST_CENTER = "storefront-hosted-apps"
+OWNER_TEAM = "storefront-platform"
+WORKER_ENV = "production"
+STOREFRONT_ORIGIN = "https://storefront.tokenoftrust.com"
+ALLOWED_STOREFRONT_ORIGINS = "https://storefront.tokenoftrust.com"
+DEFAULT_INSTALL_ENV = "production"
+CREDENTIAL_CACHE_TTL_MS = "60000"
+
+[[env.production.durable_objects.bindings]]
+name = "INSTALL_DO"
+class_name = "<AppInstallDO>"
+
+[[env.production.analytics_engine_datasets]]
+binding = "APP_USAGE_ANALYTICS"
+dataset = "storefront_hosted_app_usage"
+
+[env.production.triggers]
+crons = ["*/5 * * * *"]

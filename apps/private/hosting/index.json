@@ -32,11 +32,17 @@
     {
       "id": "cloudflare-workers",
       "provider": "Cloudflare",
-      "title": "Cloudflare Workers (fetch + Cron Triggers + KV / D1 / Durable Objects)",
+      "title": "Cloudflare Workers + Durable Objects (shared hosted-worker runtime, Analytics Engine usage attribution, diagnostics, and provision/deploy templates)",
       "topology": "edge-serverless",
       "path": "apps/private/hosting/cloudflare-workers/README.md",
-      "sampleCode": "apps/private/samples/fulfillment-connector/worker.js",
-      "tags": ["cloudflare", "workers", "wrangler", "kv", "d1", "edge"]
+      "sampleCode": "packages/connector-kit/src/hosted-worker/index.js",
+      "templates": {
+        "wrangler": "apps/private/hosting/cloudflare-workers/wrangler.toml.template",
+        "provision": "apps/private/hosting/cloudflare-workers/provision.sh.template",
+        "deploy": "apps/private/hosting/cloudflare-workers/deploy.sh.template",
+        "githubWorkflow": "apps/private/hosting/cloudflare-workers/deploy-hosted-worker.yml.template"
+      },
+      "tags": ["cloudflare", "workers", "durable-objects", "analytics-engine", "wrangler", "kv", "d1", "edge"]
     },
     {
       "id": "aws-lambda",

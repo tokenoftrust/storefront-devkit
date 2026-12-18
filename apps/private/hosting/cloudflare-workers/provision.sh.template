@@ -1,0 +1,312 @@
+#!/usr/bin/env bash
+# Idempotent one-time Cloudflare Worker bootstrap for a hosted Storefront Private App.
+#
+# Ownership boundary:
+#   - Connector developers ship this script in `scripts/provision.sh` (tested with `--dry-run`).
+#   - Platform operators run it from a privileged environment with non-interactive
+#     `CLOUDFLARE_API_TOKEN` resolution (never interactive `wrangler login`).
+#
+# Usage:
+#   ./scripts/provision.sh --env=<preview|production> [--dry-run] [--health-url=<origin>]
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+WRANGLER_TOML="${WRANGLER_TOML:-$REPO_DIR/wrangler.toml}"
+
+ENVIRONMENT=""
+DRY_RUN=0
+HEALTH_ORIGIN="${WORKER_HEALTH_ORIGIN:-}"
+
+for arg in "$@"; do
+  case "$arg" in
+    --env=*)        ENVIRONMENT="${arg#*=}" ;;
+    --dry-run)      DRY_RUN=1 ;;
+    --health-url=*) HEALTH_ORIGIN="${arg#*=}" ;;
+    --help|-h)
+      echo "Usage: $0 --env=<preview|production> [--dry-run] [--health-url=<origin>]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+case "$ENVIRONMENT" in
+  preview|production) ;;
+  *)
+    echo "Explicit --env=preview or --env=production is required." >&2
+    exit 2
+    ;;
+esac
+
+if [ ! -f "$WRANGLER_TOML" ]; then
+  echo "wrangler.toml not found at $WRANGLER_TOML" >&2
+  exit 1
+fi
+
+# Verify top-level deploy footgun guard is intact in the root TOML table (before any [section] header,
+# ignoring comments and multiline strings/arrays).
+if ! node -e '
+const fs = require("node:fs");
+const src = fs.readFileSync(process.argv[1], "utf8");
+const SQ = "\x27";
+let i = 0, n = src.length, lineStart = true;
+const names = [];
+function skipWs() { while (i < n && (src[i] === " " || src[i] === "\t")) i++; }
+function skipCommentAndEol() {
+  skipWs();
+  if (src[i] === "#") while (i < n && src[i] !== "\n") i++;
+  if (src[i] === "\r") i++;
+  if (src[i] === "\n") { i++; lineStart = true; }
+}
+function skipString() {
+  const q = src[i];
+  const multi = src.slice(i, i + 3) === q + q + q;
+  i += multi ? 3 : 1;
+  while (i < n) {
+    if (q === "\"" && src[i] === "\\") { i += 2; continue; }
+    if (multi && src.slice(i, i + 3) === q + q + q) {
+      i += 3;
+      while (src[i] === q) i++;
+      return;
+    }
+    if (!multi && src[i] === q) { i += 1; return; }
+    if (!multi && (src[i] === "\n" || src[i] === "\r")) process.exit(1);
+    i++;
+  }
+  process.exit(1);
+}
+function skipValue() {
+  skipWs();
+  const c = src[i];
+  if (c === "\"" || c === SQ) { skipString(); return; }
+  if (c === "[" || c === "{") {
+    const close = c === "[" ? "]" : "}";
+    let depth = 0;
+    while (i < n) {
+      if (src[i] === "\"" || src[i] === SQ) { skipString(); continue; }
+      if (src[i] === "#") { while (i < n && src[i] !== "\n") i++; continue; }
+      if (src[i] === c) depth++;
+      else if (src[i] === close) { depth--; if (depth === 0) { i++; return; } }
+      i++;
+    }
+    process.exit(1);
+  }
+  while (i < n && src[i] !== "\n" && src[i] !== "\r" && src[i] !== "#") i++;
+}
+function decodeBasic(raw) {
+  const inner = raw.slice(1, -1);
+  let out = "";
+  for (let j = 0; j < inner.length; j++) {
+    const cc = inner.charCodeAt(j);
+    if ((cc <= 0x08) || (cc >= 0x0a && cc <= 0x1f) || cc === 0x7f) process.exit(1);
+    if (inner[j] !== "\\") { out += inner[j]; continue; }
+    const esc = inner[++j];
+    if (esc === "b") out += "\b";
+    else if (esc === "t") out += "\t";
+    else if (esc === "n") out += "\n";
+    else if (esc === "f") out += "\f";
+    else if (esc === "r") out += "\r";
+    else if (esc === "e") out += "\x1b";
+    else if (esc === "\"" || esc === "\\") out += esc;
+    else if (esc === "x" || esc === "u" || esc === "U") {
+      const len = esc === "x" ? 2 : esc === "u" ? 4 : 8;
+      const hex = inner.slice(j + 1, j + 1 + len);
+      if (hex.length !== len || !/^[0-9a-fA-F]+$/.test(hex)) process.exit(1);
+      const cp = parseInt(hex, 16);
+      if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) process.exit(1);
+      out += String.fromCodePoint(cp);
+      j += len;
+    } else {
+      process.exit(1);
+    }
+  }
+  return out;
+}
+function decodeLiteral(raw) {
+  const inner = raw.slice(1, -1);
+  for (let j = 0; j < inner.length; j++) {
+    const cc = inner.charCodeAt(j);
+    if ((cc <= 0x08) || (cc >= 0x0a && cc <= 0x1f) || cc === 0x7f) process.exit(1);
+  }
+  return inner;
+}
+function readKey() {
+  const parts = [];
+  while (i < n) {
+    skipWs();
+    if (src[i] === "\"" || src[i] === SQ) {
+      const start = i;
+      if (src.slice(i, i + 3) === src[i] + src[i] + src[i]) process.exit(1);
+      skipString();
+      const raw = src.slice(start, i);
+      parts.push(raw[0] === "\"" ? decodeBasic(raw) : decodeLiteral(raw));
+    } else {
+      const start = i;
+      while (i < n && /[A-Za-z0-9_-]/.test(src[i])) i++;
+      if (i === start) process.exit(1);
+      parts.push(src.slice(start, i));
+    }
+    skipWs();
+    if (src[i] === ".") { i++; continue; }
+    break;
+  }
+  skipWs();
+  if (src[i] !== "=") process.exit(1);
+  i++;
+  return parts;
+}
+while (i < n) {
+  skipWs();
+  if (i >= n) break;
+  if (src[i] === "#" || src[i] === "\r" || src[i] === "\n") { skipCommentAndEol(); continue; }
+  if (lineStart && src[i] === "[") break;
+  const keyParts = readKey();
+  skipWs();
+  lineStart = false;
+  if (keyParts.length === 1 && keyParts[0] === "name") {
+    const valStart = i;
+    if (src[i] !== "\"" && src[i] !== SQ) process.exit(1);
+    if (src.slice(i, i + 3) === "\"\"\"" || src.slice(i, i + 3) === SQ + SQ + SQ) process.exit(1);
+    skipString();
+    const rawLit = src.slice(valStart, i);
+    const val = rawLit[0] === "\"" ? decodeBasic(rawLit) : decodeLiteral(rawLit);
+    names.push(val);
+  } else {
+    skipValue();
+  }
+  skipCommentAndEol();
+}
+if (names.length !== 1 || !/^tot-app-[a-z0-9-]+-unconfigured-do-not-deploy$/.test(names[0])) {
+  process.exit(1);
+}
+' "$WRANGLER_TOML"; then
+  echo "Refusing to provision: wrangler.toml is missing top-level name = \"tot-app-<slug>-unconfigured-do-not-deploy\" guard." >&2
+  exit 1
+fi
+
+WRANGLER_BIN="${WRANGLER_BIN:-$(command -v wrangler || true)}"
+if [ -z "$WRANGLER_BIN" ] && [ -x "$REPO_DIR/node_modules/.bin/wrangler" ]; then
+  WRANGLER_BIN="$REPO_DIR/node_modules/.bin/wrangler"
+fi
+
+if [ "$DRY_RUN" = "1" ]; then
+  echo "[dry-run] Validated wrangler.toml guard for env=$ENVIRONMENT"
+  echo "[dry-run] Would resolve CLOUDFLARE_API_TOKEN non-interactively (no wrangler login)"
+  echo "[dry-run] Would run initial deploy: CI=1 wrangler deploy --env $ENVIRONMENT"
+  echo "[dry-run] Would inspect secrets fail-closed: CI=1 wrangler secret list --env $ENVIRONMENT --format json"
+  echo "[dry-run] Would generate ES256 JWK and pipe via stdin to APP_PRIVATE_JWK ONLY if neither APP_PRIVATE_JWK nor TOT_APP_PRIVATE_KEY_JWK exists"
+  echo "[dry-run] Would verify GET /health (ok=true, jwksReady=true) and GET /.well-known/jwks.json (keys>=1)"
+  exit 0
+fi
+
+# Resolve CLOUDFLARE_API_TOKEN non-interactively (CI env or operator-provided resolver script).
+if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+  if [ -n "${CF_TOKEN_RESOLVER:-}" ] && [ -f "$CF_TOKEN_RESOLVER" ]; then
+    # shellcheck disable=SC1090
+    source "$CF_TOKEN_RESOLVER"
+  fi
+fi
+if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+  echo "CLOUDFLARE_API_TOKEN is required (set CLOUDFLARE_API_TOKEN or CF_TOKEN_RESOLVER; interactive wrangler login is disallowed)." >&2
+  exit 1
+fi
+
+if [ -z "$WRANGLER_BIN" ] || [ ! -x "$WRANGLER_BIN" ]; then
+  echo "wrangler binary not found; install wrangler or set WRANGLER_BIN." >&2
+  exit 1
+fi
+
+cd "$REPO_DIR"
+
+echo "== Initial deploy (creates Worker, DO migrations, and Analytics Engine binding) =="
+DEPLOY_OUT="$(CI=1 "$WRANGLER_BIN" deploy --env "$ENVIRONMENT" 2>&1)"
+printf '%s\n' "$DEPLOY_OUT"
+
+echo "== Check APP_PRIVATE_JWK secret (idempotent, fail-closed) =="
+SECRET_JSON="$(CI=1 "$WRANGLER_BIN" secret list --env "$ENVIRONMENT" --format json)"
+HAS_KEY="$(node -e '
+const raw = process.argv[1];
+let list;
+try { list = JSON.parse(raw); } catch { process.exit(2); }
+if (!Array.isArray(list)) process.exit(2);
+const names = new Set();
+for (const item of list) {
+  if (
+    !item ||
+    typeof item !== "object" ||
+    Array.isArray(item) ||
+    typeof item.name !== "string" ||
+    !item.name.trim() ||
+    typeof item.type !== "string" ||
+    !item.type.trim()
+  ) {
+    process.exit(2);
+  }
+  names.add(item.name.trim());
+}
+process.stdout.write(names.has("APP_PRIVATE_JWK") || names.has("TOT_APP_PRIVATE_KEY_JWK") ? "yes" : "no");
+' "$SECRET_JSON")" || {
+  echo "Refusing to generate signing key: failed to parse or validate wrangler secret list JSON." >&2
+  exit 1
+}
+
+if [ "$HAS_KEY" = "yes" ]; then
+  echo "Signing key secret already present on env=$ENVIRONMENT; leaving existing key untouched."
+else
+  echo "Generating fresh ES256 private JWK and uploading directly to APP_PRIVATE_JWK (never printed)..."
+  # Pipe directly via anonymous pipe so private key bytes never enter argv, shell vars, or temp files.
+  node -e '
+(async () => {
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const jwk = await crypto.subtle.exportKey("jwk", pair.privateKey);
+  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  const suffix = Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, "0")).join("");
+  jwk.kid = `k-${stamp}-${suffix}`;
+  jwk.use = "sig";
+  jwk.alg = "ES256";
+  process.stdout.write(JSON.stringify(jwk));
+})().catch((err) => { console.error(err.message); process.exit(1); });
+' | CI=1 "$WRANGLER_BIN" secret put APP_PRIVATE_JWK --env "$ENVIRONMENT" >/dev/null
+  echo "Uploaded APP_PRIVATE_JWK secret to env=$ENVIRONMENT."
+fi
+
+if [ -z "$HEALTH_ORIGIN" ]; then
+  HEALTH_ORIGIN="$(printf '%s\n' "$DEPLOY_OUT" | grep -Eo 'https://[a-zA-Z0-9-]+\.[a-zA-Z0-9-]+\.workers\.dev' | head -n 1 || true)"
+fi
+
+if [ -z "$HEALTH_ORIGIN" ]; then
+  echo "Provisioning verification failed: could not determine Worker origin from deploy output; pass --health-url=https://<worker-host> or set WORKER_HEALTH_ORIGIN." >&2
+  exit 1
+fi
+
+HEALTH_ORIGIN="${HEALTH_ORIGIN%/}"
+echo "== Verify live GET /health and GET /.well-known/jwks.json =="
+HEALTH_BODY="$(curl -fsS --max-redirs 0 --max-time 15 "$HEALTH_ORIGIN/health")"
+node -e '
+const data = JSON.parse(process.argv[1]);
+if (data.ok !== true || data.jwksReady !== true) {
+  console.error("Health check failed:", JSON.stringify({ ok: data.ok, jwksReady: data.jwksReady, keyCount: data.keyCount }));
+  process.exit(1);
+}
+console.log("Health verified:", JSON.stringify({ service: data.service, env: data.env, cfVersionId: data.cfVersionId ?? null, jwksReady: data.jwksReady, keyCount: data.keyCount }));
+' "$HEALTH_BODY"
+
+JWKS_BODY="$(curl -fsS --max-redirs 0 --max-time 15 "$HEALTH_ORIGIN/.well-known/jwks.json")"
+node -e '
+const jwks = JSON.parse(process.argv[1]);
+if (!Array.isArray(jwks.keys) || jwks.keys.length < 1) {
+  console.error("JWKS check failed: expected at least one public key");
+  process.exit(1);
+}
+for (const k of jwks.keys) {
+  if (Object.hasOwn(k, "d") || Object.hasOwn(k, "p") || Object.hasOwn(k, "q")) {
+    console.error("JWKS check failed: private key field detected");
+    process.exit(1);
+  }
+}
+console.log("JWKS verified: keyCount=" + jwks.keys.length);
+' "$JWKS_BODY"

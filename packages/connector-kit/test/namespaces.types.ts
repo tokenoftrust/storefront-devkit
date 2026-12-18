@@ -64,3 +64,25 @@ const additional: import('../src/index.js').AdditionalData = { 'com.example.conn
 // @ts-expect-error Flat scalar data cannot contain nested objects.
 const nestedAdditional: import('../src/index.js').AdditionalData = { 'com.example.connector': { nested: { enabled: true } } };
 void selectedHandle; void guaranteedHandle; void additional; void nestedAdditional;
+
+// Hosted Worker runtime surface type checks
+import {
+  createHostedWorker,
+  createInstallDurableObject,
+  doNameForInstall,
+  lookupOwn,
+  safeFetch,
+  scrubForLog,
+  writeUsageDataPoint,
+} from '../src/index.js';
+const hostedWorker = createHostedWorker({ service: 'storefront-app-example', appId: 'com.example.app', version: '1.0.0' });
+const HostedDO = createInstallDurableObject({
+  provider: 'example',
+  async testConnection() { return { ok: true, providerCalls: 1, providerSummary: { ok: true } }; },
+});
+const doKey: string = doNameForInstall({ storefrontOrigin: 'https://store.example.com', tenantId: 't1', env: 'test', installId: 'i1' });
+// @ts-expect-error env must be strictly 'test' | 'production'
+doNameForInstall({ storefrontOrigin: 'https://store.example.com', tenantId: 't1', env: 'staging', installId: 'i1' });
+const ownVal: number | undefined = lookupOwn({ a: 1 }, 'a');
+const wroteUsage: boolean = writeUsageDataPoint({}, { tenantId: 't1', routeOrEvent: 'POST /webhooks', outcome: 'ok', durationMs: 5 });
+void hostedWorker; void HostedDO; void doKey; void ownVal; void wroteUsage; void safeFetch; void scrubForLog;
