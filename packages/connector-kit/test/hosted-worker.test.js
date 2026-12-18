@@ -814,6 +814,121 @@ test('fetchProviderCredentials refuses 3xx redirects fail-closed', async () => {
   assert.equal(res.reason, 'redirect_refused');
 });
 
+test('HostedInstallDO preserves webhook dedup on alarm-schedule failure, rethrows alarm failures for CF retry, and returns 501 when testConnection is absent', async () => {
+  const appJwk = await generateEs256Jwk('k-app-retry');
+  let nowMs = Date.UTC(2026, 11, 17, 19, 0, 0);
+  let webhookCalls = 0;
+  let credMode = 'ok';
+  let alarmThrow = false;
+
+  const mockFetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/api/apps/oauth/token')) {
+      return new Response(JSON.stringify({ access_token: 'tok-1', token_type: 'Bearer', expires_in: 300 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (u.includes('/api/apps/internal/provider-credentials')) {
+      if (credMode === 'outage') return new Response('unavailable', { status: 503 });
+      return new Response(
+        JSON.stringify({
+          providers: [{ provider: 'demo', credentialSource: 'tenant', keyVersion: 1, credentials: { API_KEY: 'k' }, config: {} }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    throw new Error(`Unexpected fetch: ${u}`);
+  };
+
+  const MinimalDO = createInstallDurableObject({
+    service: 'storefront-app-demo',
+    appSlug: 'demo',
+    provider: 'demo',
+    async onWebhook() {
+      webhookCalls += 1;
+      return { providerCalls: 1 };
+    },
+    async nextAlarmAt() {
+      return nowMs + 60_000;
+    },
+    async onAlarm() {
+      if (alarmThrow) throw Object.assign(new Error('boom'), { code: 'provider_timeout' });
+      return { providerCalls: 1 };
+    },
+    // Intentionally omit testConnection to verify fail-closed 501 with 0 providerCalls.
+  });
+
+  const points = [];
+  const sql = createMemorySql();
+  const env = {
+    APP_SLUG: 'demo',
+    WORKER_ENV: 'preview',
+    APP_PRIVATE_JWK: JSON.stringify(appJwk),
+    APP_USAGE_ANALYTICS: { writeDataPoint: (p) => points.push(p) },
+  };
+  const doInst = new MinimalDO(
+    {
+      storage: {
+        sql,
+        setAlarm: async () => {
+          throw new Error('alarm_quota_exceeded');
+        },
+      },
+    },
+    env,
+    { fetchImpl: mockFetch, now: () => nowMs, logWrite: () => {} },
+  );
+
+  // 1. Alarm schedule failure AFTER handler succeeds must NOT release seenEvents (retry is deduped!)
+  const makeWhReq = () =>
+    new Request('https://do.invalid/internal/webhook', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-tot-storefront-origin': 'https://storefront.tokenoftrust.store',
+        'x-tot-tenant-id': 'acme.example',
+        'x-tot-install-env': 'test',
+        'x-tot-install-id': 'inst_1',
+        'x-tot-signed-client-id': 'cli_1',
+      },
+      body: JSON.stringify({ id: 'evt-once', type: 'com.tokenoftrust.storefront.order.created' }),
+    });
+  const firstRes = await doInst.fetch(makeWhReq());
+  assert.equal(firstRes.status, 202);
+  assert.equal(webhookCalls, 1);
+
+  const retryRes = await doInst.fetch(makeWhReq());
+  assert.equal(retryRes.status, 200);
+  assert.deepEqual(await retryRes.json(), { accepted: true, duplicate: true });
+  assert.equal(webhookCalls, 1);
+
+  // 2. Missing adapter.testConnection fails closed with 501 and attributes 0 provider calls
+  const tcRes = await doInst.fetch(
+    new Request('https://do.invalid/internal/test-connection', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-tot-storefront-origin': 'https://storefront.tokenoftrust.store' },
+      body: JSON.stringify({ tenantId: 'acme.example', installId: 'inst_1', env: 'test' }),
+    }),
+  );
+  assert.equal(tcRes.status, 501);
+  const tcBody = await tcRes.json();
+  assert.equal(tcBody.ok, false);
+  assert.equal(tcBody.code, 'test_connection_not_implemented');
+  const tcPoint = points.find((p) => p.blobs[2] === 'POST /internal/test-connection');
+  assert.equal(tcPoint.doubles[1], 0);
+
+  // 3. Transient credential outage in alarm() rethrows so Cloudflare retries the alarm
+  doInst.invalidateRuntime();
+  credMode = 'outage';
+  await assert.rejects(() => doInst.alarm(), /alarm credentials unavailable/);
+
+  // 4. Handler exception in alarm() rethrows so Cloudflare retries the alarm
+  credMode = 'ok';
+  alarmThrow = true;
+  await assert.rejects(() => doInst.alarm(), /boom/);
+});
+
 // ---------------------------------------------------------------------------
 // 6. Offline shell tests for provision.sh.template & deploy.sh.template
 // ---------------------------------------------------------------------------
@@ -845,18 +960,20 @@ test('provision.sh and deploy.sh templates enforce --env, unknown-flag, top-leve
   assert.equal(spawnSync(join(repo, 'scripts/deploy.sh'), [], { encoding: 'utf8' }).status, 2);
   assert.equal(spawnSync(join(repo, 'scripts/deploy.sh'), ['--env=staging'], { encoding: 'utf8' }).status, 2);
 
-  // Dry-run succeeds with guard intact and zero credentials
+  // Dry-run succeeds for provision.sh with guard intact and zero credentials
   const dryProv = spawnSync(join(repo, 'scripts/provision.sh'), ['--env=preview', '--dry-run'], {
     encoding: 'utf8',
     env: { PATH: process.env.PATH },
   });
   assert.equal(dryProv.status, 0, dryProv.stderr);
 
-  const dryDeploy = spawnSync(join(repo, 'scripts/deploy.sh'), ['--env=preview', '--dry-run'], {
+  // deploy.sh --dry-run fails closed if wrangler binary is unavailable
+  const noWranglerDeploy = spawnSync(join(repo, 'scripts/deploy.sh'), ['--env=preview', '--dry-run'], {
     encoding: 'utf8',
-    env: { PATH: process.env.PATH },
+    env: { PATH: process.env.PATH, WRANGLER_BIN: join(repo, 'bin/nonexistent-wrangler') },
   });
-  assert.equal(dryDeploy.status, 0, dryDeploy.stderr);
+  assert.equal(noWranglerDeploy.status, 1);
+  assert.match(noWranglerDeploy.stderr, /wrangler binary not found/);
 
   // Unset CLOUDFLARE_API_TOKEN on live run -> fail closed (exit 1)
   const noTok = spawnSync(join(repo, 'scripts/provision.sh'), ['--env=preview'], {
@@ -902,6 +1019,10 @@ test('provision.sh and deploy.sh templates enforce --env, unknown-flag, top-leve
       `#!/usr/bin/env bash
 set -euo pipefail
 if [ "$1" = "deploy" ]; then
+  if [ "\${STUB_DEPLOY_MODE:-ok}" = "no_version" ]; then
+    echo "Deployed without version line"
+    exit 0
+  fi
   echo "Current Version ID: 11111111-2222-3333-4444-555555555555"
   exit 0
 fi
@@ -909,6 +1030,9 @@ if [ "$1" = "secret" ] && [ "$2" = "list" ]; then
   if [ "\${STUB_LIST_MODE:-empty}" = "fail" ]; then
     echo "auth error" >&2
     exit 1
+  elif [ "\${STUB_LIST_MODE:-empty}" = "malformed" ]; then
+    echo '[{}]'
+    exit 0
   elif [ "\${STUB_LIST_MODE:-empty}" = "existing" ]; then
     echo '[{"name":"APP_PRIVATE_JWK","type":"secret_text"}]'
     exit 0
@@ -929,11 +1053,19 @@ exit 1
     );
     chmodSync(stubWrangler, 0o755);
 
-    // 1. Fails closed when secret list errors
-    const listFail = await runAsync(join(repo, 'scripts/provision.sh'), ['--env=preview', `--health-url=${healthOrigin}`], {
-      env: { PATH: process.env.PATH, CLOUDFLARE_API_TOKEN: 'stub-tok', WRANGLER_BIN: stubWrangler, STUB_LIST_MODE: 'fail' },
+    // 1. Fails closed when secret list errors or contains malformed entries ([{}])
+    for (const mode of ['fail', 'malformed']) {
+      const listFail = await runAsync(join(repo, 'scripts/provision.sh'), ['--env=preview', `--health-url=${healthOrigin}`], {
+        env: { PATH: process.env.PATH, CLOUDFLARE_API_TOKEN: 'stub-tok', WRANGLER_BIN: stubWrangler, STUB_LIST_MODE: mode },
+      });
+      assert.notEqual(listFail.status, 0);
+    }
+
+    // 1b. deploy.sh --dry-run succeeds when wrangler binary is present
+    const dryDeploy = await runAsync(join(repo, 'scripts/deploy.sh'), ['--env=preview', '--dry-run'], {
+      env: { PATH: process.env.PATH, WRANGLER_BIN: stubWrangler },
     });
-    assert.notEqual(listFail.status, 0);
+    assert.equal(dryDeploy.status, 0, dryDeploy.stderr);
 
     // 2. Skips key generation when APP_PRIVATE_JWK or legacy TOT_APP_PRIVATE_KEY_JWK already exists
     for (const mode of ['existing', 'legacy']) {
@@ -964,12 +1096,18 @@ exit 1
     assert.equal(depRes.status, 0, depRes.stderr);
     assert.match(depRes.stdout, /Deploy verified/);
 
-    // 4b. deploy.sh fails closed when neither --health-url nor a workers.dev URL is present
+    // 4b. deploy.sh fails closed when neither --health-url nor a workers.dev URL is present, or Current Version ID is absent
     const noUrlDeploy = await runAsync(join(repo, 'scripts/deploy.sh'), ['--env=preview'], {
       env: { PATH: process.env.PATH, CLOUDFLARE_API_TOKEN: 'stub-tok', WRANGLER_BIN: stubWrangler },
     });
     assert.equal(noUrlDeploy.status, 1);
     assert.match(noUrlDeploy.stderr, /could not determine Worker origin/);
+
+    const noVersionDeploy = await runAsync(join(repo, 'scripts/deploy.sh'), ['--env=preview', `--health-url=${healthOrigin}`], {
+      env: { PATH: process.env.PATH, CLOUDFLARE_API_TOKEN: 'stub-tok', WRANGLER_BIN: stubWrangler, STUB_DEPLOY_MODE: 'no_version' },
+    });
+    assert.equal(noVersionDeploy.status, 1);
+    assert.match(noVersionDeploy.stderr, /could not parse Current Version ID/);
 
     // 5. Missing top-level guard refuses deploy
     writeFileSync(join(repo, 'wrangler.toml'), validWrangler.replace('tot-app-demo-unconfigured-do-not-deploy', 'tot-app-demo'));

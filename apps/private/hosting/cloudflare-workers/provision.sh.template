@@ -98,10 +98,16 @@ const raw = process.argv[1];
 let list;
 try { list = JSON.parse(raw); } catch { process.exit(2); }
 if (!Array.isArray(list)) process.exit(2);
-const names = new Set(list.map((item) => item && typeof item.name === "string" ? item.name : ""));
+const names = new Set();
+for (const item of list) {
+  if (!item || typeof item !== "object" || Array.isArray(item) || typeof item.name !== "string" || !item.name.trim()) {
+    process.exit(2);
+  }
+  names.add(item.name.trim());
+}
 process.stdout.write(names.has("APP_PRIVATE_JWK") || names.has("TOT_APP_PRIVATE_KEY_JWK") ? "yes" : "no");
 ' "$SECRET_JSON")" || {
-  echo "Refusing to generate signing key: failed to parse wrangler secret list JSON." >&2
+  echo "Refusing to generate signing key: failed to parse or validate wrangler secret list JSON." >&2
   exit 1
 }
 

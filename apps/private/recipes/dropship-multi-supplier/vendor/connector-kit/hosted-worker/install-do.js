@@ -317,6 +317,7 @@ export class HostedInstallDO {
       return jsonResponse({ accepted: true, duplicate: true }, 200);
     }
 
+    let handled = false;
     try {
       const loaded = await this.getRuntime(meta);
       if (!loaded.ok) {
@@ -359,31 +360,54 @@ export class HostedInstallDO {
           result = (await handler(event)) ?? {};
         }
       }
+      // Once the webhook handler succeeds, never release seenEvents on post-processing failures
+      // so a retry cannot execute provider side effects a second time.
+      handled = true;
 
-      await this.scheduleAlarmIfNeeded(meta, loaded.runtime);
+      let alarmErrorCode = null;
+      try {
+        await this.scheduleAlarmIfNeeded(meta, loaded.runtime);
+      } catch (alarmErr) {
+        alarmErrorCode = safeCode(alarmErr?.code ?? 'alarm_schedule_failed');
+        this.logger.error('hosted_worker.alarm_schedule_failed', alarmErr, {
+          tenantId: meta.tenantId,
+          installId: meta.installId,
+          requestId,
+          eventType: event.type,
+        });
+      }
+
       await this.updateDiagnostics((d) => ({
         ...d,
         lastWebhookAt: new Date(this.now()).toISOString(),
-        lastErrorCode: null,
-        counts: { ...d.counts, webhooks: d.counts.webhooks + 1 },
+        lastErrorCode: alarmErrorCode,
+        counts: {
+          ...d.counts,
+          webhooks: d.counts.webhooks + 1,
+          errors: d.counts.errors + (alarmErrorCode ? 1 : 0),
+        },
       }));
 
       const durationMs = Math.max(0, this.now() - startedAt);
-      recordUsage('ok', {
+      recordUsage(alarmErrorCode ? 'alarm_schedule_failed' : 'ok', {
         providerCalls: result?.providerCalls ?? 0,
         providerStatus: result?.providerStatus ?? '',
+        errorCount: alarmErrorCode ? 1 : 0,
       });
       this.logger.log('hosted_worker.webhook_processed', {
         tenantId: meta.tenantId,
         installId: meta.installId,
         requestId,
         durationMs,
-        outcome: 'ok',
+        outcome: alarmErrorCode ? 'degraded' : 'ok',
+        errorCode: alarmErrorCode,
         eventType: event.type,
       });
       return jsonResponse({ accepted: true, eventType: event.type }, 202);
     } catch (err) {
-      await this.seenEvents.release(eventId);
+      if (!handled) {
+        await this.seenEvents.release(eventId);
+      }
       const errorCode = safeCode(err?.code ?? 'webhook_processing_failed');
       await this.updateDiagnostics((d) => ({
         ...d,
@@ -502,18 +526,30 @@ export class HostedInstallDO {
         );
       }
 
-      const probe =
-        typeof this.adapter.testConnection === 'function'
-          ? await this.adapter.testConnection({
-              meta,
-              runtime: loaded.runtime,
-              tot: loaded.tot,
-              hydrated: loaded.hydrated,
-              store: this.stateStore,
-              env: this.env,
-              logger: this.logger,
-            })
-          : { ok: true, providerSummary: {} };
+      if (typeof this.adapter.testConnection !== 'function') {
+        const checkedAt = new Date(this.now()).toISOString();
+        emitUsage('not_implemented', { providerCalls: 0, errorCount: 1 });
+        return jsonResponse(
+          {
+            ok: false,
+            provider: this.provider,
+            code: 'test_connection_not_implemented',
+            error: 'Connection test is not implemented for this connector.',
+            checkedAt,
+          },
+          501,
+        );
+      }
+
+      const probe = await this.adapter.testConnection({
+        meta,
+        runtime: loaded.runtime,
+        tot: loaded.tot,
+        hydrated: loaded.hydrated,
+        store: this.stateStore,
+        env: this.env,
+        logger: this.logger,
+      });
 
       const checkedAt = new Date(this.now()).toISOString();
       if (probe && probe.ok === false) {
@@ -525,7 +561,7 @@ export class HostedInstallDO {
           counts: { ...d.counts, errors: d.counts.errors + 1 },
         }));
         emitUsage('provider_refused', {
-          providerCalls: probe.providerCalls ?? 1,
+          providerCalls: probe.providerCalls ?? 0,
           providerStatus: probe.providerStatus ?? status,
           errorCount: 1,
         });
@@ -547,7 +583,7 @@ export class HostedInstallDO {
           ? probe.providerSummary
           : {};
       emitUsage('ok', {
-        providerCalls: probe?.providerCalls ?? 1,
+        providerCalls: probe?.providerCalls ?? 0,
         providerStatus: probe?.providerStatus ?? 200,
       });
       this.logger.log('hosted_worker.test_connection_ok', {
@@ -660,7 +696,14 @@ export class HostedInstallDO {
       if (!meta?.clientId) return;
       try {
         const loaded = await this.getRuntime(meta);
-        if (!loaded.ok) return;
+        if (!loaded.ok) {
+          if (loaded.reason === 'not_configured') return;
+          const reasonCode = safeCode(loaded.reason ?? 'credentials_unavailable');
+          throw Object.assign(new Error(`alarm credentials unavailable: ${reasonCode}`), {
+            code: reasonCode,
+            status: loaded.status,
+          });
+        }
         let result = {};
         if (typeof this.adapter.onAlarm === 'function') {
           result =
@@ -714,6 +757,8 @@ export class HostedInstallDO {
           installId: meta.installId,
           durationMs: Math.max(0, this.now() - startedAt),
         });
+        // Rethrow so Cloudflare Durable Objects retries the alarm with automatic backoff.
+        throw err;
       }
     });
   }

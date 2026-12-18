@@ -62,13 +62,14 @@ if [ -z "$WRANGLER_BIN" ] && [ -x "$REPO_DIR/node_modules/.bin/wrangler" ]; then
   WRANGLER_BIN="$REPO_DIR/node_modules/.bin/wrangler"
 fi
 
+if [ -z "$WRANGLER_BIN" ] || [ ! -x "$WRANGLER_BIN" ]; then
+  echo "wrangler binary not found; install wrangler or set WRANGLER_BIN." >&2
+  exit 1
+fi
+
 if [ "$DRY_RUN" = "1" ]; then
   echo "[dry-run] Tests passed and wrangler.toml guard intact for env=$ENVIRONMENT."
-  if [ -n "$WRANGLER_BIN" ] && [ -x "$WRANGLER_BIN" ]; then
-    CI=1 "$WRANGLER_BIN" deploy --env "$ENVIRONMENT" --dry-run
-  else
-    echo "[dry-run] wrangler binary not installed locally; skipped wrangler --dry-run bundle check."
-  fi
+  CI=1 "$WRANGLER_BIN" deploy --env "$ENVIRONMENT" --dry-run
   exit 0
 fi
 
@@ -84,16 +85,15 @@ if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
   exit 1
 fi
 
-if [ -z "$WRANGLER_BIN" ] || [ ! -x "$WRANGLER_BIN" ]; then
-  echo "wrangler binary not found; install wrangler or set WRANGLER_BIN." >&2
-  exit 1
-fi
-
 echo "== Deploy Worker (env=$ENVIRONMENT) =="
 DEPLOY_OUT="$(CI=1 "$WRANGLER_BIN" deploy --env "$ENVIRONMENT" 2>&1)"
 printf '%s\n' "$DEPLOY_OUT"
 
 EXPECTED_VERSION_ID="$(printf '%s\n' "$DEPLOY_OUT" | sed -nE 's/.*Current Version ID:[[:space:]]*([0-9a-fA-F-]+).*/\1/p' | tail -n 1 || true)"
+if [ -z "$EXPECTED_VERSION_ID" ]; then
+  echo "Post-deploy verification failed: could not parse Current Version ID from wrangler deploy output." >&2
+  exit 1
+fi
 
 if [ -z "$HEALTH_ORIGIN" ]; then
   HEALTH_ORIGIN="$(printf '%s\n' "$DEPLOY_OUT" | grep -Eo 'https://[a-zA-Z0-9-]+\.[a-zA-Z0-9-]+\.workers\.dev' | head -n 1 || true)"
@@ -118,14 +118,14 @@ if (data.ok !== true || data.jwksReady !== true || data.observability?.analytics
   }));
   process.exit(1);
 }
-if (expectedVersion && data.cfVersionId !== expectedVersion) {
-  console.error("Version mismatch:", JSON.stringify({ expected: expectedVersion, actual: data.cfVersionId ?? null }));
+if (!expectedVersion || typeof data.cfVersionId !== "string" || data.cfVersionId !== expectedVersion) {
+  console.error("Version mismatch:", JSON.stringify({ expected: expectedVersion || null, actual: data.cfVersionId ?? null }));
   process.exit(1);
 }
 console.log("Deploy verified:", JSON.stringify({
   service: data.service,
   env: data.env,
-  cfVersionId: data.cfVersionId ?? null,
+  cfVersionId: data.cfVersionId,
   jwksReady: data.jwksReady,
   analyticsEngine: true,
 }));
