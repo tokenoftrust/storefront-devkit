@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSyn
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MANIFEST_NAME, VENDOR_DIR, checkAll, diffCopy, kitManifest, syncAll, vendorTargets } from '../scripts/vendor.mjs';
+import { MANIFEST_NAME, VENDOR_DIR, checkAll, diffCopy, kitManifest, pinParityProblems, syncAll, vendorTargets } from '../scripts/vendor.mjs';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const SRC = join(ROOT, 'packages/connector-kit/src');
@@ -231,4 +231,32 @@ test('recipe and example sources hold no token, signature or digest code of thei
     const code = readFileSync(file, 'utf8');
     assert.doesNotMatch(code, /grant_type|signature-input|content-digest|createHmac|createSign|createVerify|subtle\./i, relative(ROOT, file));
   }
+});
+
+test('pinParityProblems catches stale PIN.json kitVersion and mismatched KIT_VERSION', () => {
+  assert.deepEqual(pinParityProblems(), []);
+
+  const fakeRoot = mkdtempSync(join(tmpdir(), 'kit-pin-parity-'));
+  const fakeSrc = join(fakeRoot, 'packages/connector-kit/src');
+  const fakeApp = join(fakeRoot, 'apps/private/recipes/demo');
+  mkdirSync(fakeSrc, { recursive: true });
+  mkdirSync(fakeApp, { recursive: true });
+  writeFileSync(join(fakeRoot, 'packages/connector-kit/package.json'), JSON.stringify({ version: '1.4.0' }));
+  writeFileSync(join(fakeSrc, 'index.js'), "export const KIT_VERSION = '1.4.0';\n");
+  writeFileSync(join(fakeApp, 'package.json'), '{}');
+  writeFileSync(join(fakeApp, 'PIN.json'), JSON.stringify({ kitVersion: '1.4.0' }));
+  assert.deepEqual(pinParityProblems(fakeRoot, fakeSrc), []);
+
+  // Stale PIN.json kitVersion fails closed
+  writeFileSync(join(fakeApp, 'PIN.json'), JSON.stringify({ kitVersion: '1.3.0' }));
+  const pinErrs = pinParityProblems(fakeRoot, fakeSrc);
+  assert.equal(pinErrs.length, 1);
+  assert.match(pinErrs[0], /PIN\.json.*1\.3\.0.*1\.4\.0/);
+
+  // Mismatched KIT_VERSION in src/index.js fails closed
+  writeFileSync(join(fakeApp, 'PIN.json'), JSON.stringify({ kitVersion: '1.4.0' }));
+  writeFileSync(join(fakeSrc, 'index.js'), "export const KIT_VERSION = '1.3.9';\n");
+  const verErrs = pinParityProblems(fakeRoot, fakeSrc);
+  assert.equal(verErrs.length, 1);
+  assert.match(verErrs[0], /KIT_VERSION.*1\.3\.9.*1\.4\.0/);
 });

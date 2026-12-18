@@ -112,7 +112,7 @@ or the synthetic examples here for local and preview tests.
 ## Versioning
 
 This is contract major version 1 (currently **1.8.1**, tracked in [`contract/sync.json`](./contract/sync.json)
-and vendored with `storefront-connector-kit` **1.3.0**). The V1 catalog in [`contract/scopes.json`](./contract/scopes.json)
+and vendored with `storefront-connector-kit` **1.4.0**). The V1 catalog in [`contract/scopes.json`](./contract/scopes.json)
 declares 24 least-privilege scopes across catalog, orders, holds, accounting subledger/GL references,
 inventory/locations/stocktakes, purchasing/POs, proposals, reports, attribution, widgets, fulfillment
 processing, consent-gated recipient and marketing-contact reads, marketing opt-outs, and ephemeral

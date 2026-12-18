@@ -211,8 +211,58 @@ export function vendorTo(dir, srcDir = KIT_SRC, options = {}) {
   return target;
 }
 
-export function checkAll(root = ROOT) {
-  return vendorTargets(root).flatMap((copy) => diffCopy(copy).map((p) => `${relative(root, copy)}: ${p}`));
+/**
+ * Verify KIT_VERSION in src/index.js and every app's PIN.json `kitVersion` stay in lockstep
+ * with packages/connector-kit/package.json so a kit bump can never leave stale pins behind.
+ */
+export function pinParityProblems(root = ROOT, srcDir = KIT_SRC) {
+  const problems = [];
+  const pkgPath = join(srcDir, '..', 'package.json');
+  let expectedVersion = null;
+  if (existsSync(pkgPath)) {
+    try {
+      expectedVersion = JSON.parse(readFileSync(pkgPath, 'utf8')).version ?? null;
+    } catch {
+      return [`invalid ${relative(root, pkgPath)}: not valid JSON`];
+    }
+  }
+  if (typeof expectedVersion !== 'string' || !expectedVersion.trim()) {
+    return [`invalid ${relative(root, pkgPath)}: missing version`];
+  }
+
+  const indexPath = join(srcDir, 'index.js');
+  if (existsSync(indexPath)) {
+    const match = /export\s+const\s+KIT_VERSION\s*=\s*['"]([^'"]+)['"]/.exec(readFileSync(indexPath, 'utf8'));
+    if (!match || match[1] !== expectedVersion) {
+      problems.push(
+        `${relative(root, indexPath)}: KIT_VERSION (${match ? match[1] : 'missing'}) differs from package.json (${expectedVersion})`,
+      );
+    }
+  }
+
+  for (const copy of vendorTargets(root)) {
+    const appDir = dirname(dirname(copy));
+    const pinPath = join(appDir, 'PIN.json');
+    if (!existsSync(pinPath)) continue;
+    try {
+      const pin = JSON.parse(readFileSync(pinPath, 'utf8'));
+      if (typeof pin?.kitVersion === 'string' && pin.kitVersion !== expectedVersion) {
+        problems.push(
+          `${relative(root, pinPath)}: kitVersion (${pin.kitVersion}) differs from connector-kit (${expectedVersion})`,
+        );
+      }
+    } catch {
+      problems.push(`${relative(root, pinPath)}: invalid JSON`);
+    }
+  }
+  return problems;
+}
+
+export function checkAll(root = ROOT, srcDir = KIT_SRC) {
+  return [
+    ...vendorTargets(root).flatMap((copy) => diffCopy(copy, srcDir).map((p) => `${relative(root, copy)}: ${p}`)),
+    ...pinParityProblems(root, srcDir),
+  ];
 }
 
 /** Same provenance rules as --to: a locally edited copy is refused unless the caller passes adopt. */
