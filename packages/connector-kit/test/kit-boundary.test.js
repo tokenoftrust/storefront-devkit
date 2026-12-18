@@ -22,15 +22,24 @@ test('no vendor names anywhere in the kit', () => {
   assert.deepEqual(hits.map((f) => relative(KIT, f)), []);
 });
 
-test('kit source imports only its own modules (no node: built-ins, no packages, no dynamic code)', () => {
+const NODE_ONLY_ENTRYPOINTS = new Map([
+  ['hosted-cd/node.js', new Set(['node:fs', 'node:path'])],
+]);
+
+test('kit source imports only its own modules (no node: built-ins outside explicit node entrypoints, no packages, no dynamic code)', () => {
   const srcRoot = resolve(join(KIT, 'src'));
   for (const file of files(srcRoot)) {
+    const relFromSrc = relative(srcRoot, file).split(sep).join('/');
+    const allowedNodeBuiltins = NODE_ONLY_ENTRYPOINTS.get(relFromSrc) ?? null;
     const raw = readFileSync(file, 'utf8');
     const specifiers = [...raw.matchAll(/^\s*(?:import|export)\b[^'"]*?from\s+['"]([^'"]+)['"]/gm)].map((m) => m[1]);
     for (const s of specifiers) {
+      if (allowedNodeBuiltins && allowedNodeBuiltins.has(s)) continue;
       assert.match(s, /^\.\.?\/(?:[a-z-]+\/)*[a-z-]+\.js$/, `${relative(KIT, file)} imports ${s}`);
       const target = resolve(dirname(file), s);
       assert.ok(target.startsWith(srcRoot + sep), `${relative(KIT, file)} import escapes src/: ${s}`);
+      const targetRel = relative(srcRoot, target).split(sep).join('/');
+      assert.ok(!NODE_ONLY_ENTRYPOINTS.has(targetRel), `${relative(KIT, file)} must not import Node-only entrypoint ${targetRel}`);
     }
     const code = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
     assert.doesNotMatch(code, /\bBuffer\b|\bprocess\./, `${relative(KIT, file)} uses a Node-only global`);

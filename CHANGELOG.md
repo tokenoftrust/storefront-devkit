@@ -4,6 +4,11 @@ All notable changes to the Storefront Devkit. Format loosely follows Keep a Chan
 
 ## Unreleased
 
+### Connector kit 1.5.0
+- Add edge-safe hosted-app continuous delivery (CD) helpers under `packages/connector-kit/src/hosted-cd/index.js` (re-exported from `packages/connector-kit/src/index.js` and typed in `packages/connector-kit/src/index.d.ts`, with zero `node:*` imports): `canonicalizeJson`, `computeCanonicalDigest`, `validateRelativeArtifactPath`, `validateArtifactFilePath`, `computeHostedReleaseDigestsFromEntries`, `findDestructiveDoMigrations`, `validateInfraDescriptor`, and `evaluateLocalCdReleaseDiff` (`scope: "local-digest-only"`).
+- Add Node-only filesystem artifact digest helper at `packages/connector-kit/src/hosted-cd/node.js` (`storefront-connector-kit/hosted-cd/node` export, never imported by `src/index.js`): `computeHostedReleaseDigests` with single-pass read, symlink/special-file refusal, and realpath containment.
+- Add self-contained `apps/private/hosting/cloudflare-workers/infra-descriptor.schema.json` and `infra-descriptor.example.json`, register both in `apps/private/hosting/index.json`, and update `apps/private/hosting/cloudflare-workers/README.md` to separate the managed hosted-CD descriptor flow (`infra-descriptor.json`, Durable Object Alarms, `test`/`ea`/`production` stages, four canonical digests, `tot-app-lead` approval gating) from the legacy self-managed `wrangler.toml.template` flow.
+
 ### Added
 - Pinned Private Apps 1.8.1 contract sync from Storefront commit
   `41374c7a6cc6d23add165bd18a94a70a4b106510`: OpenAPI, AsyncAPI, scope catalog,

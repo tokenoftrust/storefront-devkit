@@ -1,0 +1,20 @@
+{
+  "main": "worker/index.mjs",
+  "compatibility_date": "2025-02-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "INSTALL_DO",
+        "class_name": "ExampleInstallDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ExampleInstallDO"]
+    }
+  ]
+}

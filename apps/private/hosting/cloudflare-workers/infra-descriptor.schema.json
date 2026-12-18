@@ -1,0 +1,94 @@
+{
+  "title": "Hosted App Cloudflare Workers Infra Descriptor",
+  "description": "Self-contained declarative infrastructure descriptor (infra-descriptor.json) for Storefront-managed hosted Cloudflare Workers. Forbidden resource bindings, custom routes, build hooks, worker naming overrides, cron triggers, vars, observability, and version metadata are omitted because the control plane generates the authoritative Wrangler configuration.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["main"],
+  "properties": {
+    "main": {
+      "type": "string",
+      "description": "Clean relative POSIX path to the built Worker JS entrypoint under worker/ or dist/ (must end in .mjs, .js, or .cjs; no traversal or dotfiles).",
+      "pattern": "^(?:worker|dist)/(?!.*\\.\\.)(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\\.(?:mjs|js|cjs)$",
+      "minLength": 5,
+      "maxLength": 200
+    },
+    "compatibility_date": {
+      "type": "string",
+      "description": "Cloudflare Workers runtime compatibility date in YYYY-MM-DD format.",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "compatibility_flags": {
+      "type": "array",
+      "description": "Cloudflare Workers compatibility flags (for example, nodejs_compat).",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,64}$"
+      },
+      "uniqueItems": true
+    },
+    "workers_dev": {
+      "const": true,
+      "description": "Managed hosted apps always serve on Cloudflare managed subdomains; setting workers_dev to anything other than true is rejected."
+    },
+    "durable_objects": {
+      "type": "object",
+      "description": "Same-worker Durable Object bindings. Every binding must also be declared in tot-app.json durableObjects; cross-worker script_name bindings are forbidden.",
+      "additionalProperties": false,
+      "required": ["bindings"],
+      "properties": {
+        "bindings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "class_name"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "Uppercase Durable Object binding name exported into Worker env (must not collide with platform-reserved names or prefixes).",
+                "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+              },
+              "class_name": {
+                "type": "string",
+                "description": "Exported Durable Object class name defined by this Worker.",
+                "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "migrations": {
+      "type": "array",
+      "description": "Non-destructive Durable Object class migrations. Destructive operations (deleted_classes, renamed_classes) are disallowed on continuous-delivery releases.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tag"],
+        "properties": {
+          "tag": {
+            "type": "string",
+            "description": "Unique migration version tag (for example, v1).",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+          },
+          "new_sqlite_classes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+            },
+            "uniqueItems": true
+          },
+          "new_classes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+            },
+            "uniqueItems": true
+          }
+        }
+      }
+    }
+  }
+}

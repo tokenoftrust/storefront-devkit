@@ -37,6 +37,8 @@
       "path": "apps/private/hosting/cloudflare-workers/README.md",
       "sampleCode": "packages/connector-kit/src/hosted-worker/index.js",
       "templates": {
+        "infraDescriptorSchema": "apps/private/hosting/cloudflare-workers/infra-descriptor.schema.json",
+        "infraDescriptorExample": "apps/private/hosting/cloudflare-workers/infra-descriptor.example.json",
         "wrangler": "apps/private/hosting/cloudflare-workers/wrangler.toml.template",
         "provision": "apps/private/hosting/cloudflare-workers/provision.sh.template",
         "deploy": "apps/private/hosting/cloudflare-workers/deploy.sh.template",
