@@ -3,23 +3,22 @@
   "description": "Self-contained declarative infrastructure descriptor (infra-descriptor.json) for Storefront-managed hosted Cloudflare Workers. Forbidden resource bindings, custom routes, build hooks, worker naming overrides, cron triggers, vars, observability, and version metadata are omitted because the control plane generates the authoritative Wrangler configuration.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["main"],
   "properties": {
     "main": {
       "type": "string",
-      "description": "Clean relative POSIX path to the built Worker JS entrypoint under worker/ or dist/ (must end in .mjs, .js, or .cjs; no traversal or dotfiles).",
-      "pattern": "^(?:worker|dist)/(?!.*\\.\\.)(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\\.(?:mjs|js|cjs)$",
+      "description": "Optional clean relative POSIX path to the built Worker JS entrypoint under worker/ or dist/ (defaults to worker/index.mjs when omitted; must end in .mjs, .js, or .cjs case-insensitively; no traversal segments or dotfiles).",
+      "pattern": "^(?:worker|dist)/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\\.(?:[Mm][Jj][Ss]|[Jj][Ss]|[Cc][Jj][Ss])$",
       "minLength": 5,
       "maxLength": 200
     },
     "compatibility_date": {
       "type": "string",
-      "description": "Cloudflare Workers runtime compatibility date in YYYY-MM-DD format.",
+      "description": "Cloudflare Workers runtime compatibility date in YYYY-MM-DD format (defaults to 2025-02-01 when omitted).",
       "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
     },
     "compatibility_flags": {
       "type": "array",
-      "description": "Cloudflare Workers compatibility flags (for example, nodejs_compat).",
+      "description": "Unique Cloudflare Workers compatibility flags (for example, nodejs_compat).",
       "items": {
         "type": "string",
         "pattern": "^[A-Za-z0-9_-]{1,64}$"
@@ -60,7 +59,7 @@
     },
     "migrations": {
       "type": "array",
-      "description": "Non-destructive Durable Object class migrations. Destructive operations (deleted_classes, renamed_classes) are disallowed on continuous-delivery releases.",
+      "description": "Non-destructive Durable Object class migrations. Destructive operations (non-empty deleted_classes or renamed_classes) are disallowed on non-destructive / continuous-delivery releases.",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -86,6 +85,16 @@
               "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
             },
             "uniqueItems": true
+          },
+          "deleted_classes": {
+            "type": "array",
+            "description": "Must be omitted or empty ([]) for non-destructive / continuous-delivery releases.",
+            "maxItems": 0
+          },
+          "renamed_classes": {
+            "type": "array",
+            "description": "Must be omitted or empty ([]) for non-destructive / continuous-delivery releases.",
+            "maxItems": 0
           }
         }
       }

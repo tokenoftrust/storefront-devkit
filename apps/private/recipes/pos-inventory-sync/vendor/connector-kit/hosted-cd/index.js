@@ -107,7 +107,7 @@ const ALLOWED_MIGRATION_KEYS = new Set([
   'renamed_classes',
 ]);
 
-const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 function createHostedCdError(code, message) {
   const err = new Error(`[${code}] ${message}`);
@@ -508,11 +508,12 @@ export function validateInfraDescriptor(descriptor, manifestOrOptions) {
   if (Object.hasOwn(descriptor, 'compatibility_flags') && descriptor.compatibility_flags !== undefined) {
     if (
       !Array.isArray(descriptor.compatibility_flags) ||
-      !descriptor.compatibility_flags.every((f) => typeof f === 'string' && COMPATIBILITY_FLAG_RE.test(f))
+      !descriptor.compatibility_flags.every((f) => typeof f === 'string' && COMPATIBILITY_FLAG_RE.test(f)) ||
+      new Set(descriptor.compatibility_flags).size !== descriptor.compatibility_flags.length
     ) {
       throw createHostedCdError(
         'invalid_compatibility_flags',
-        'compatibility_flags must be an array of valid flag identifiers',
+        'compatibility_flags must be an array of unique valid flag identifiers',
       );
     }
     validatedFlags = [...descriptor.compatibility_flags];
@@ -646,8 +647,14 @@ export function validateInfraDescriptor(descriptor, manifestOrOptions) {
 
       const deleted = Object.hasOwn(rawMig, 'deleted_classes') ? rawMig.deleted_classes : undefined;
       const renamed = Object.hasOwn(rawMig, 'renamed_classes') ? rawMig.renamed_classes : undefined;
-      const hasDeleted = Array.isArray(deleted) ? deleted.length > 0 : deleted !== undefined && deleted !== null;
-      const hasRenamed = Array.isArray(renamed) ? renamed.length > 0 : renamed !== undefined && renamed !== null;
+      if (deleted === null || renamed === null) {
+        throw createHostedCdError(
+          'invalid_migration_classes',
+          `Migration '${tag}' deleted_classes and renamed_classes must be arrays when present`,
+        );
+      }
+      const hasDeleted = Array.isArray(deleted) ? deleted.length > 0 : deleted !== undefined;
+      const hasRenamed = Array.isArray(renamed) ? renamed.length > 0 : renamed !== undefined;
       if ((hasDeleted || hasRenamed) && !allowDestructiveMigrations) {
         throw createHostedCdError(
           'destructive_migration_forbidden',
@@ -658,7 +665,11 @@ export function validateInfraDescriptor(descriptor, manifestOrOptions) {
       const cleanMigration = { tag };
       if (Object.hasOwn(rawMig, 'new_sqlite_classes') && rawMig.new_sqlite_classes !== undefined) {
         const newSqlite = rawMig.new_sqlite_classes;
-        if (!Array.isArray(newSqlite) || !newSqlite.every((c) => typeof c === 'string' && DO_CLASS_NAME_RE.test(c))) {
+        if (
+          !Array.isArray(newSqlite) ||
+          !newSqlite.every((c) => typeof c === 'string' && DO_CLASS_NAME_RE.test(c)) ||
+          new Set(newSqlite).size !== newSqlite.length
+        ) {
           throw createHostedCdError('invalid_migration_classes', `Migration '${tag}' has invalid new_sqlite_classes`);
         }
         for (const cls of newSqlite) {
@@ -673,7 +684,11 @@ export function validateInfraDescriptor(descriptor, manifestOrOptions) {
       }
       if (Object.hasOwn(rawMig, 'new_classes') && rawMig.new_classes !== undefined) {
         const newClasses = rawMig.new_classes;
-        if (!Array.isArray(newClasses) || !newClasses.every((c) => typeof c === 'string' && DO_CLASS_NAME_RE.test(c))) {
+        if (
+          !Array.isArray(newClasses) ||
+          !newClasses.every((c) => typeof c === 'string' && DO_CLASS_NAME_RE.test(c)) ||
+          new Set(newClasses).size !== newClasses.length
+        ) {
           throw createHostedCdError('invalid_migration_classes', `Migration '${tag}' has invalid new_classes`);
         }
         for (const cls of newClasses) {

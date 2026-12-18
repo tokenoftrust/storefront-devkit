@@ -12,6 +12,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import Ajv from 'ajv';
+import Ajv2020 from 'ajv/dist/2020.js';
 import {
   ALLOWED_BUNDLE_EXTENSIONS,
   FORBIDDEN_ARTIFACT_BASENAMES,
@@ -537,7 +538,83 @@ test('computeHostedReleaseDigests Node walker refuses symlinks, dotfiles, forbid
   }
 });
 
-test('public infra-descriptor.schema.json is self-contained, validates infra-descriptor.example.json, and rejects forbidden keys', () => {
+test('UTF-8 BOM-prefixed tot-app.json or infra-descriptor.json fails closed identically to Node JSON.parse', async () => {
+  const bomBytes = new Uint8Array([0xef, 0xbb, 0xbf]);
+  const withBomBytes = (json) => {
+    const body = new TextEncoder().encode(json);
+    const out = new Uint8Array(bomBytes.length + body.length);
+    out.set(bomBytes, 0);
+    out.set(body, bomBytes.length);
+    return out;
+  };
+  const validManifest = JSON.stringify({ scopes: ['catalog:read'] });
+  const validInfra = JSON.stringify({ main: 'worker/index.mjs' });
+  const validBundle = 'export default {};\n';
+
+  // In-memory Uint8Array BOM
+  await assert.rejects(
+    computeHostedReleaseDigestsFromEntries([
+      { path: 'tot-app.json', bytes: withBomBytes(validManifest) },
+      { path: 'infra-descriptor.json', bytes: validInfra },
+      { path: 'worker/index.mjs', bytes: validBundle },
+    ]),
+    (err) => err.code === 'invalid_manifest_json',
+  );
+  await assert.rejects(
+    computeHostedReleaseDigestsFromEntries([
+      { path: 'tot-app.json', bytes: validManifest },
+      { path: 'infra-descriptor.json', bytes: withBomBytes(validInfra) },
+      { path: 'worker/index.mjs', bytes: validBundle },
+    ]),
+    (err) => err.code === 'invalid_infra_descriptor_json',
+  );
+
+  // In-memory string BOM
+  await assert.rejects(
+    computeHostedReleaseDigestsFromEntries([
+      { path: 'tot-app.json', bytes: `\uFEFF${validManifest}` },
+      { path: 'infra-descriptor.json', bytes: validInfra },
+      { path: 'worker/index.mjs', bytes: validBundle },
+    ]),
+    (err) => err.code === 'invalid_manifest_json',
+  );
+  await assert.rejects(
+    computeHostedReleaseDigestsFromEntries([
+      { path: 'tot-app.json', bytes: validManifest },
+      { path: 'infra-descriptor.json', bytes: `\uFEFF${validInfra}` },
+      { path: 'worker/index.mjs', bytes: validBundle },
+    ]),
+    (err) => err.code === 'invalid_infra_descriptor_json',
+  );
+
+  // On-disk Node walker BOM
+  const base = mkdtempSync(join(tmpdir(), 'devkit-hosted-cd-bom-'));
+  try {
+    const dirManifestBom = join(base, 'manifest-bom');
+    mkdirSync(join(dirManifestBom, 'worker'), { recursive: true });
+    writeFileSync(join(dirManifestBom, 'tot-app.json'), withBomBytes(validManifest));
+    writeFileSync(join(dirManifestBom, 'infra-descriptor.json'), validInfra);
+    writeFileSync(join(dirManifestBom, 'worker/index.mjs'), validBundle);
+    await assert.rejects(
+      computeHostedReleaseDigests(dirManifestBom),
+      (err) => err.code === 'invalid_manifest_json',
+    );
+
+    const dirInfraBom = join(base, 'infra-bom');
+    mkdirSync(join(dirInfraBom, 'worker'), { recursive: true });
+    writeFileSync(join(dirInfraBom, 'tot-app.json'), validManifest);
+    writeFileSync(join(dirInfraBom, 'infra-descriptor.json'), withBomBytes(validInfra));
+    writeFileSync(join(dirInfraBom, 'worker/index.mjs'), validBundle);
+    await assert.rejects(
+      computeHostedReleaseDigests(dirInfraBom),
+      (err) => err.code === 'invalid_infra_descriptor_json',
+    );
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('infra-descriptor.schema.json and validateInfraDescriptor agree identically across valid and invalid parity matrix', () => {
   const schemaPath = join(ROOT, 'apps/private/hosting/cloudflare-workers/infra-descriptor.schema.json');
   const examplePath = join(ROOT, 'apps/private/hosting/cloudflare-workers/infra-descriptor.example.json');
   const schema = JSON.parse(readFileSync(schemaPath, 'utf8'));
@@ -546,24 +623,126 @@ test('public infra-descriptor.schema.json is self-contained, validates infra-des
   assert.equal(Object.hasOwn(schema, '$schema'), false, 'schema must be self-contained without external $schema URL');
 
   const ajv = new Ajv({ strict: true, allErrors: true });
-  const validate = ajv.compile(schema);
-  assert.equal(validate(example), true, JSON.stringify(validate.errors));
-
-  // Runtime validator also accepts the public example
-  const validated = validateInfraDescriptor(example, {
+  const validateSchema = ajv.compile(schema);
+  const manifestOpts = {
     durableObjects: [{ name: 'INSTALL_DO', class_name: 'ExampleInstallDO' }],
-  });
-  assert.equal(validated.main, 'worker/index.mjs');
+  };
 
-  // Schema rejects forbidden keys, workers_dev: false, and cross-worker script_name
-  assert.equal(validate({ ...example, triggers: { crons: ['*/5 * * * *'] } }), false);
-  assert.equal(validate({ ...example, name: 'override' }), false);
-  assert.equal(validate({ ...example, workers_dev: false }), false);
-  assert.equal(
-    validate({
-      ...example,
-      durable_objects: { bindings: [{ name: 'INSTALL_DO', class_name: 'ExampleInstallDO', script_name: 'other' }] },
-    }),
-    false,
+  const matrix = [
+    // Valid cases
+    { label: 'public example', descriptor: example, expectValid: true },
+    { label: 'empty object (optional main defaults to worker/index.mjs)', descriptor: {}, expectValid: true },
+    { label: 'internal double-dot in filename (worker/release..v1.mjs)', descriptor: { main: 'worker/release..v1.mjs' }, expectValid: true },
+    { label: 'uppercase .MJS extension', descriptor: { main: 'worker/Index.MJS' }, expectValid: true },
+    { label: 'mixed-case .Cjs extension under dist/', descriptor: { main: 'dist/sub/entry.Cjs' }, expectValid: true },
+    { label: 'unique compatibility_flags', descriptor: { compatibility_flags: ['nodejs_compat', 'streams_enable_constructors'] }, expectValid: true },
+    { label: 'empty deleted_classes and renamed_classes arrays', descriptor: { migrations: [{ tag: 'v1', deleted_classes: [], renamed_classes: [] }] }, expectValid: true },
+    { label: 'zero-DO empty bindings array', descriptor: { main: 'worker/index.mjs', workers_dev: true, durable_objects: { bindings: [] }, migrations: [] }, expectValid: true },
+    // Invalid cases
+    { label: 'duplicate compatibility_flags', descriptor: { compatibility_flags: ['nodejs_compat', 'nodejs_compat'] }, expectValid: false },
+    { label: 'duplicate new_sqlite_classes', descriptor: { migrations: [{ tag: 'v1', new_sqlite_classes: ['ExampleInstallDO', 'ExampleInstallDO'] }] }, expectValid: false },
+    { label: 'parent traversal in main', descriptor: { main: 'worker/../dist/index.mjs' }, expectValid: false },
+    { label: 'dotfile in main', descriptor: { main: 'worker/.hidden.mjs' }, expectValid: false },
+    { label: 'dot-directory in main', descriptor: { main: 'worker/.cache/index.mjs' }, expectValid: false },
+    { label: 'non-JS extension in main', descriptor: { main: 'worker/index.json' }, expectValid: false },
+    { label: 'disallowed root directory in main', descriptor: { main: 'src/index.mjs' }, expectValid: false },
+    { label: 'non-string main', descriptor: { main: 123 }, expectValid: false },
+    { label: 'workers_dev false', descriptor: { main: 'worker/index.mjs', workers_dev: false }, expectValid: false },
+    { label: 'forbidden triggers key', descriptor: { ...example, triggers: { crons: ['*/5 * * * *'] } }, expectValid: false },
+    { label: 'forbidden name key', descriptor: { ...example, name: 'override' }, expectValid: false },
+    { label: 'forbidden build key', descriptor: { ...example, build: { command: 'echo hi' } }, expectValid: false },
+    { label: 'cross-worker script_name', descriptor: { ...example, durable_objects: { bindings: [{ name: 'INSTALL_DO', class_name: 'ExampleInstallDO', script_name: 'other' }] } }, expectValid: false },
+    { label: 'non-empty deleted_classes', descriptor: { migrations: [{ tag: 'v2', deleted_classes: ['OldDO'] }] }, expectValid: false },
+    { label: 'non-empty renamed_classes', descriptor: { migrations: [{ tag: 'v2', renamed_classes: [{ from: 'OldDO', to: 'NewDO' }] }] }, expectValid: false },
+    { label: 'falsy deleted_classes: false', descriptor: { migrations: [{ tag: 'v2', deleted_classes: false }] }, expectValid: false },
+    { label: 'falsy deleted_classes: ""', descriptor: { migrations: [{ tag: 'v2', deleted_classes: '' }] }, expectValid: false },
+    { label: 'falsy deleted_classes: 0', descriptor: { migrations: [{ tag: 'v2', deleted_classes: 0 }] }, expectValid: false },
+    { label: 'null deleted_classes', descriptor: { migrations: [{ tag: 'v2', deleted_classes: null }] }, expectValid: false },
+    { label: 'null renamed_classes', descriptor: { migrations: [{ tag: 'v2', renamed_classes: null }] }, expectValid: false },
+    { label: 'invalid compatibility_date', descriptor: { compatibility_date: '2025/02/01' }, expectValid: false },
+  ];
+
+  for (const { label, descriptor, expectValid } of matrix) {
+    const schemaOk = Boolean(validateSchema(descriptor));
+    let runtimeOk = true;
+    try {
+      validateInfraDescriptor(descriptor, manifestOpts);
+    } catch {
+      runtimeOk = false;
+    }
+    assert.equal(schemaOk, expectValid, `schema mismatch for '${label}': ${JSON.stringify(validateSchema.errors)}`);
+    assert.equal(runtimeOk, expectValid, `runtime mismatch for '${label}'`);
+    assert.equal(schemaOk, runtimeOk, `schema vs runtime parity mismatch for '${label}'`);
+  }
+});
+
+test('hosted manifests: zero-DO app passes canonical tot-app.schema.json directly, and DO-enabled app passes hosted-manifest-overlay.schema.json + validateInfraDescriptor', async () => {
+  const totAppSchema = JSON.parse(
+    readFileSync(join(ROOT, 'apps/private/contract/tot-app.schema.json'), 'utf8'),
   );
+  const overlaySchema = JSON.parse(
+    readFileSync(join(ROOT, 'apps/private/hosting/cloudflare-workers/hosted-manifest-overlay.schema.json'), 'utf8'),
+  );
+  const infraSchema = JSON.parse(
+    readFileSync(join(ROOT, 'apps/private/hosting/cloudflare-workers/infra-descriptor.schema.json'), 'utf8'),
+  );
+  const infraExample = JSON.parse(
+    readFileSync(join(ROOT, 'apps/private/hosting/cloudflare-workers/infra-descriptor.example.json'), 'utf8'),
+  );
+
+  assert.equal(Object.hasOwn(overlaySchema, '$schema'), false, 'overlay schema must be self-contained without external $schema URL');
+
+  const ajv2020 = new Ajv2020({ strict: false, validateFormats: false, allErrors: true });
+  const validateCanonicalManifest = ajv2020.compile(totAppSchema);
+  const ajvStrict = new Ajv({ strict: true, allErrors: true });
+  const validateOverlay = ajvStrict.compile(overlaySchema);
+  const validateInfraSchema = ajvStrict.compile(infraSchema);
+
+  const baseHostedManifest = {
+    contractVersion: '1',
+    id: 'com.example.hosted-connector',
+    name: 'Example Hosted Connector',
+    version: '1.0.0',
+    owner: {
+      name: 'Example Partner',
+      email: 'ops@example.com',
+    },
+    installMode: 'hosted',
+    scopes: ['catalog:read', 'orders:read-minimal'],
+  };
+
+  // (a) Stateless / zero-DO hosted app validates directly against canonical tot-app.schema.json AND infra-descriptor.schema.json + runtime
+  const zeroDoInfra = { main: 'worker/index.mjs', compatibility_date: '2025-02-01', workers_dev: true };
+  assert.equal(validateCanonicalManifest(baseHostedManifest), true, JSON.stringify(validateCanonicalManifest.errors));
+  assert.equal(validateInfraSchema(zeroDoInfra), true, JSON.stringify(validateInfraSchema.errors));
+  const validatedZeroDo = validateInfraDescriptor(zeroDoInfra, baseHostedManifest);
+  assert.deepEqual(validatedZeroDo.durable_objects.bindings, []);
+  const zeroDoDigests = await computeHostedReleaseDigestsFromEntries([
+    { path: 'tot-app.json', bytes: JSON.stringify(baseHostedManifest) },
+    { path: 'infra-descriptor.json', bytes: JSON.stringify(zeroDoInfra) },
+    { path: 'worker/index.mjs', bytes: 'export default { fetch() { return new Response("ok"); } };\n' },
+  ]);
+  assert.match(zeroDoDigests.manifestDigest, /^sha256:[0-9a-f]{64}$/);
+
+  // (b) DO-enabled hosted app validates against hosted-manifest-overlay.schema.json + infra-descriptor.schema.json + runtime
+  const doEnabledManifest = {
+    ...baseHostedManifest,
+    durableObjects: [{ name: 'INSTALL_DO', class_name: 'ExampleInstallDO' }],
+  };
+  const { durableObjects: _ext, ...canonicalPart } = doEnabledManifest;
+  assert.equal(validateCanonicalManifest(canonicalPart), true, JSON.stringify(validateCanonicalManifest.errors));
+  assert.equal(validateOverlay(doEnabledManifest), true, JSON.stringify(validateOverlay.errors));
+  assert.equal(validateInfraSchema(infraExample), true, JSON.stringify(validateInfraSchema.errors));
+  const validatedWithDo = validateInfraDescriptor(infraExample, doEnabledManifest);
+  assert.deepEqual(validatedWithDo.durable_objects.bindings, [{ name: 'INSTALL_DO', class_name: 'ExampleInstallDO' }]);
+  const doDigests = await computeHostedReleaseDigestsFromEntries([
+    { path: 'tot-app.json', bytes: JSON.stringify(doEnabledManifest) },
+    { path: 'infra-descriptor.json', bytes: JSON.stringify(infraExample) },
+    { path: 'worker/index.mjs', bytes: 'export default { fetch() { return new Response("ok"); } };\n' },
+  ]);
+  assert.match(doDigests.infraDigest, /^sha256:[0-9a-f]{64}$/);
+
+  // Overlay schema rejects malformed durableObjects entries
+  assert.equal(validateOverlay({ durableObjects: [{ name: 'bad_lowercase', class_name: 'ExampleInstallDO' }] }), false);
+  assert.equal(validateOverlay({ durableObjects: [{ name: 'INSTALL_DO', class_name: 'ExampleInstallDO', script_name: 'other' }] }), false);
 });
