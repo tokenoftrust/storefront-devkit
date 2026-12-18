@@ -76,7 +76,7 @@ jobs:
           WORKER_HEALTH_ORIGIN: ${{ vars.WORKER_HEALTH_ORIGIN }}
         run: |
           if [ "${{ inputs.dry_run }}" = "true" ]; then
-            ./scripts/deploy.sh --env="${{ inputs.environment }}" --dry-run
+            bash ./scripts/deploy.sh --env="${{ inputs.environment }}" --dry-run
           else
-            ./scripts/deploy.sh --env="${{ inputs.environment }}"
+            bash ./scripts/deploy.sh --env="${{ inputs.environment }}"
           fi

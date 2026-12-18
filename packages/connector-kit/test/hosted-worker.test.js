@@ -971,6 +971,16 @@ test('HostedInstallDO enforces early 501 without signing key, invalidates runtim
   const mismatchedHealth = await mismatchedHealthRes.json();
   assert.equal(mismatchedHealth.jwksReady, false);
 
+  // 1a. Incompatible advertised alg on published JWKS MUST return jwksReady: false
+  const wrongAlgPublicJwk = { kty: appJwk.kty, crv: appJwk.crv, x: appJwk.x, y: appJwk.y, kid: 'k-app-sec', use: 'sig', alg: 'ES384' };
+  const wrongAlgHealthRes = await healthWorker.fetch(new Request('https://worker.example.invalid/health'), {
+    APP_PRIVATE_JWK: JSON.stringify(appJwk),
+    TOT_APP_PUBLIC_JWKS_JSON: JSON.stringify({ keys: [wrongAlgPublicJwk] }),
+  });
+  assert.equal(wrongAlgHealthRes.status, 200);
+  const wrongAlgHealth = await wrongAlgHealthRes.json();
+  assert.equal(wrongAlgHealth.jwksReady, false);
+
   // 1b. Unauthenticated request with forged tot-request-id prose never logs the unvalidated marker
   const spoofReqRes = await healthWorker.fetch(
     new Request('https://worker.example.invalid/admin/status', {
@@ -1086,7 +1096,8 @@ test('HostedInstallDO enforces early 501 without signing key, invalidates runtim
           apiKey: 'SECRET_SHOULD_REDACT',
           email: 'customer@example.com',
           message: 'FREE FORM PII PROSE WITH SPACES',
-          nested: { contact: 'Jane Doe', safeCount: 4 },
+          'free form prose key': 1,
+          nested: { contact: 'Jane Doe', 'bad nested key': 2, safeCount: 4 },
           warehousesCount: 3,
         },
       };
@@ -1175,6 +1186,8 @@ test('HostedInstallDO enforces early 501 without signing key, invalidates runtim
   assert.deepEqual(tcOkBody.nested, { safeCount: 4 });
   assert.ok(!JSON.stringify(tcOkBody).includes('SECRET_SHOULD_REDACT'));
   assert.ok(!JSON.stringify(tcOkBody).includes('FREE FORM'));
+  assert.ok(!JSON.stringify(tcOkBody).includes('free form prose key'));
+  assert.ok(!JSON.stringify(tcOkBody).includes('bad nested key'));
   assert.ok(!JSON.stringify(tcOkBody).includes('Jane Doe'));
 
   // Diagnostics: test-connection refusal never echoes raw adapter error strings
@@ -1211,6 +1224,22 @@ test('HostedInstallDO enforces early 501 without signing key, invalidates runtim
   assert.equal(stErrBody.configured, true);
   assert.ok(!JSON.stringify(stErrBody).includes('RAW_STATUS_EXCEPTION_SECRET'));
   statusShouldThrow = false;
+
+  // Throwing getter on adapter.getStatusDetails is caught cleanly by handleStatus
+  const getterStatusAdapter = {};
+  Object.defineProperty(getterStatusAdapter, 'getStatusDetails', {
+    get() {
+      throw new Error('RAW_GETTER_STATUS_SECRET');
+    },
+  });
+  const GetterStatusDO = createInstallDurableObject(getterStatusAdapter);
+  const getterStatusInst = new GetterStatusDO({ storage: { sql: createMemorySql() } }, { APP_SLUG: 'demo' }, { logWrite: () => {} });
+  await getterStatusInst.saveMeta({ storefrontOrigin: 'https://storefront.tokenoftrust.store', tenantId: 'acme.example', env: 'test', installId: 'inst_1' });
+  const getterStatusRes = await getterStatusInst.fetch(new Request('https://do.invalid/internal/status', { method: 'GET' }));
+  assert.equal(getterStatusRes.status, 200);
+  const getterStatusBody = await getterStatusRes.json();
+  assert.equal(getterStatusBody.configured, true);
+  assert.ok(!JSON.stringify(getterStatusBody).includes('RAW_GETTER_STATUS_SECRET'));
 
   // 5. Malformed HTTP 200 `{}` from provider-credentials fails closed as malformed_credentials_response
   //    and alarm() records error telemetry + rethrows sanitized error (never silently treated as not_configured)
@@ -1474,19 +1503,21 @@ exit 1
     assert.equal(badGuardProv.status, 1);
     assert.match(badGuardProv.stderr, /unconfigured-do-not-deploy/);
 
-    // 5b. Multiline TOML string containing a fake guard line with no root name MUST fail closed
-    writeFileSync(
-      join(repo, 'wrangler.toml'),
+    // 5b. Multiline TOML string and quoted keys containing `=` with no root name MUST fail closed
+    for (const badToml of [
       'note = """\nname = "tot-app-demo-unconfigured-do-not-deploy"\n"""\nmain = "worker/index.mjs"\n',
-    );
-    const multiGuardDeploy = await runAsync(join(repo, 'scripts/deploy.sh'), ['--env=preview', '--dry-run'], {
-      env: { PATH: process.env.PATH, WRANGLER_BIN: stubWrangler },
-    });
-    assert.equal(multiGuardDeploy.status, 1);
-    const multiGuardProv = await runAsync(join(repo, 'scripts/provision.sh'), ['--env=preview', '--dry-run'], {
-      env: { PATH: process.env.PATH },
-    });
-    assert.equal(multiGuardProv.status, 1);
+      '"a=b" = """\nname = "tot-app-demo-unconfigured-do-not-deploy"\n"""\nmain = "worker/index.mjs"\n',
+    ]) {
+      writeFileSync(join(repo, 'wrangler.toml'), badToml);
+      const multiGuardDeploy = await runAsync(join(repo, 'scripts/deploy.sh'), ['--env=preview', '--dry-run'], {
+        env: { PATH: process.env.PATH, WRANGLER_BIN: stubWrangler },
+      });
+      assert.equal(multiGuardDeploy.status, 1);
+      const multiGuardProv = await runAsync(join(repo, 'scripts/provision.sh'), ['--env=preview', '--dry-run'], {
+        env: { PATH: process.env.PATH },
+      });
+      assert.equal(multiGuardProv.status, 1);
+    }
   } finally {
     await new Promise((r) => server.close(r));
   }

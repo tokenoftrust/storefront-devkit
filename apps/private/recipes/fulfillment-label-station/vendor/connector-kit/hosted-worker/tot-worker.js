@@ -108,13 +108,17 @@ export async function verifySigningKeyReady(privateKey, publicJwks, keyId) {
           return !pubKid || pubKid === effectiveKid;
         })
       : keys;
+    const expectedAlg = algorithm.name === 'ECDSA' ? 'ES256' : 'RS256';
     for (const candidate of candidates) {
       if (!candidate || typeof candidate !== 'object' || lookupOwn(candidate, 'kty') !== lookupOwn(privateKey, 'kty')) {
         continue;
       }
       try {
         const pubMaterial = derivePublicJwk(candidate, lookupOwn(candidate, 'kid'));
-        const { alg: _pa, key_ops: _po, use: _pu, kid: _pk, ...verifyMaterial } = pubMaterial;
+        // Enforce advertised alg compatibility and pass the published JWK (preserving alg)
+        // directly to WebCrypto so an incompatible advertised alg never passes readiness.
+        if (pubMaterial.alg !== expectedAlg) continue;
+        const { kid: _pk, ...verifyMaterial } = pubMaterial;
         const pubKey = await crypto.subtle.importKey('jwk', verifyMaterial, algorithm, false, ['verify']);
         if (await crypto.subtle.verify(signParams, pubKey, signature, probe)) {
           return true;

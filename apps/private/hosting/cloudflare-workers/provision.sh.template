@@ -97,19 +97,40 @@ function skipValue() {
   }
   while (i < n && src[i] !== "\n" && src[i] !== "\r" && src[i] !== "#") i++;
 }
+function readKey() {
+  const parts = [];
+  while (i < n) {
+    skipWs();
+    if (src[i] === "\"" || src[i] === SQ) {
+      const start = i;
+      if (src.slice(i, i + 3) === src[i] + src[i] + src[i]) process.exit(1);
+      skipString();
+      const raw = src.slice(start, i);
+      parts.push(raw[0] === "\"" ? JSON.parse(raw) : raw.slice(1, -1));
+    } else {
+      const start = i;
+      while (i < n && /[A-Za-z0-9_-]/.test(src[i])) i++;
+      if (i === start) process.exit(1);
+      parts.push(src.slice(start, i));
+    }
+    skipWs();
+    if (src[i] === ".") { i++; continue; }
+    break;
+  }
+  skipWs();
+  if (src[i] !== "=") process.exit(1);
+  i++;
+  return parts;
+}
 while (i < n) {
   skipWs();
   if (i >= n) break;
   if (src[i] === "#" || src[i] === "\r" || src[i] === "\n") { skipCommentAndEol(); continue; }
   if (lineStart && src[i] === "[") break;
-  const keyStart = i;
-  while (i < n && src[i] !== "=" && src[i] !== "\n" && src[i] !== "\r") i++;
-  if (src[i] !== "=") process.exit(1);
-  const key = src.slice(keyStart, i).trim();
-  i++;
+  const keyParts = readKey();
   skipWs();
   lineStart = false;
-  if (key === "name" || key === "\"name\"" || key === SQ + "name" + SQ) {
+  if (keyParts.length === 1 && keyParts[0] === "name") {
     const valStart = i;
     if (src[i] !== "\"" && src[i] !== SQ) process.exit(1);
     if (src.slice(i, i + 3) === "\"\"\"" || src.slice(i, i + 3) === SQ + SQ + SQ) process.exit(1);

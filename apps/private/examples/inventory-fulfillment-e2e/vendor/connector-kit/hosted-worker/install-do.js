@@ -42,6 +42,7 @@ const STATUS_RESERVED_KEYS = new Set([
   'counts',
 ]);
 const UNSAFE_DIAGNOSTIC_KEYS = /^(?:message|error|detail|details|body|payload|raw|headers|contact|customer|buyer|user|owner|account|note|notes|memo|comment|description|stack|trace)$/i;
+const SAFE_DIAGNOSTIC_KEY = /^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/;
 const SAFE_DIAGNOSTIC_TOKEN = /^[a-zA-Z0-9._:/-]{1,64}$/;
 
 function sanitizeDiagnosticValue(value, depth = 0) {
@@ -62,7 +63,7 @@ function sanitizeDiagnosticValue(value, depth = 0) {
   }
   const out = Object.create(null);
   for (const [k, v] of Object.entries(value)) {
-    if (UNSAFE_DIAGNOSTIC_KEYS.test(k)) continue;
+    if (!SAFE_DIAGNOSTIC_KEY.test(k) || UNSAFE_DIAGNOSTIC_KEYS.test(k)) continue;
     const clean = sanitizeDiagnosticValue(v, depth + 1);
     if (clean !== undefined) out[k] = clean;
   }
@@ -75,7 +76,7 @@ function sanitizeDiagnosticsExtra(raw, reservedKeys) {
   if (!scrubbed || typeof scrubbed !== 'object') return {};
   const out = Object.create(null);
   for (const [k, v] of Object.entries(scrubbed)) {
-    if (reservedKeys.has(k) || UNSAFE_DIAGNOSTIC_KEYS.test(k)) continue;
+    if (!SAFE_DIAGNOSTIC_KEY.test(k) || reservedKeys.has(k) || UNSAFE_DIAGNOSTIC_KEYS.test(k)) continue;
     const clean = sanitizeDiagnosticValue(v, 0);
     if (clean !== undefined) out[k] = clean;
   }
@@ -743,9 +744,12 @@ export class HostedInstallDO {
     const meta = await this.loadMeta();
     const diag = await this.loadDiagnostics();
     let rawExtra = {};
-    if (meta && typeof this.adapter.getStatusDetails === 'function') {
+    if (meta) {
       try {
-        rawExtra = (await this.adapter.getStatusDetails({ meta, store: this.stateStore, env: this.env })) ?? {};
+        const getDetails = this.adapter?.getStatusDetails;
+        if (typeof getDetails === 'function') {
+          rawExtra = (await getDetails.call(this.adapter, { meta, store: this.stateStore, env: this.env })) ?? {};
+        }
       } catch (err) {
         this.logger.error('hosted_worker.status_details_failed', err, {
           tenantId: meta.tenantId,
