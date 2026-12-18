@@ -12,8 +12,8 @@ import { verifyContentDigest, verifyMessageSignature } from '../http-signature.j
 import { AuthorizationMetadata } from '../metadata.js';
 import { DEFAULT_MAX_BODY_BYTES, normalizeHeaders } from '../webhook.js';
 import { hasUsageAnalytics, writeUsageDataPoint } from './analytics.js';
-import { createStructuredLogger } from './security.js';
-import { resolveWorkerSigningConfig } from './tot-worker.js';
+import { createSafeError, createStructuredLogger } from './security.js';
+import { resolveWorkerSigningConfig, verifySigningKeyReady } from './tot-worker.js';
 
 export const DEFAULT_ALLOWED_ORIGINS = Object.freeze([
   'https://storefront.tokenoftrust.store',
@@ -224,7 +224,7 @@ export function createHostedWorker({
         try {
           const signing = resolveWorkerSigningConfig(env);
           keyCount = signing.publicJwks.keys.length;
-          jwksReady = Boolean(signing.privateKey) && keyCount > 0;
+          jwksReady = keyCount > 0 && (await verifySigningKeyReady(signing.privateKey));
         } catch {
           jwksReady = false;
           keyCount = 0;
@@ -502,7 +502,7 @@ export function createHostedWorker({
           durationMs: Math.max(0, now() - startedAt),
           cron: event?.cron ?? null,
         });
-        throw err;
+        throw createSafeError(err, 'cron_failed');
       }
     },
   };

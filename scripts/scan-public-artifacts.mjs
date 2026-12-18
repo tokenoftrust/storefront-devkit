@@ -11,9 +11,17 @@ import { fileURLToPath } from 'node:url';
 const CONTRACT = 'apps/private/contract/';
 const RECIPES = ['marketing-esp-sync', 'accounting-gl-close', 'affiliate-s2s-postback', 'bi-warehouse-export'];
 const CONNECTOR_RECIPES = ['dropship-multi-supplier', 'fulfillment-label-station', 'inventory-sync-wms'];
+const EXTRA_VENDORED_RECIPES = ['accounting-erp-sync', 'odoo-erp-bridge', 'pos-inventory-sync'];
+const VENDORED_EXAMPLES = ['connector-starter', 'inventory-fulfillment-e2e'];
 const HOSTING = 'apps/private/hosting';
 const EXAMPLES = 'apps/private/examples';
 const CONNECTOR_KIT_SRC = 'packages/connector-kit/src';
+const VENDORED_APP_ROOTS = [
+  ...RECIPES.map(n => `apps/private/recipes/${n}`),
+  ...CONNECTOR_RECIPES.map(n => `apps/private/recipes/${n}`),
+  ...EXTRA_VENDORED_RECIPES.map(n => `apps/private/recipes/${n}`),
+  ...VENDORED_EXAMPLES.map(n => `${EXAMPLES}/${n}`),
+];
 export const REQUIRED_DIRECTORIES = [
   CONTRACT.slice(0, -1),
   HOSTING,
@@ -21,11 +29,13 @@ export const REQUIRED_DIRECTORIES = [
   CONNECTOR_KIT_SRC,
   ...RECIPES.map(n => `apps/private/recipes/${n}`),
   ...CONNECTOR_RECIPES.map(n => `apps/private/recipes/${n}`),
+  ...EXTRA_VENDORED_RECIPES.map(n => `apps/private/recipes/${n}/vendor/connector-kit`),
 ];
 export const REQUIRED_FILES = [
   'manifest.json', 'llms.txt', 'apps/private/README.md', 'tools/sku-diff.mjs', 'tools/lib/sku-diff.mjs',
   `${HOSTING}/README.md`, `${HOSTING}/index.json`,
   `${CONNECTOR_KIT_SRC}/index.js`, `${CONNECTOR_KIT_SRC}/hosted-worker/index.js`,
+  ...EXTRA_VENDORED_RECIPES.map(n => `apps/private/recipes/${n}/vendor/connector-kit/hosted-worker/index.js`),
   `${EXAMPLES}/inventory-fulfillment-e2e/index.mjs`,
   `${EXAMPLES}/inventory-fulfillment-e2e/test/inventory-fulfillment-e2e.test.mjs`,
   ...CONNECTOR_RECIPES.flatMap(n => ['README.md', 'tot-app.json', 'meta.json', 'PIN.json', 'index.mjs'].map(f => `apps/private/recipes/${n}/${f}`)),
@@ -159,8 +169,10 @@ const isHosting = name => name.startsWith(`${HOSTING}/`);
 const isCloudflareHosting = name => name.startsWith(`${HOSTING}/cloudflare-workers/`);
 const isHostedWorkerKit = name =>
   name.startsWith(`${CONNECTOR_KIT_SRC}/hosted-worker/`) ||
-  /\/vendor\/connector-kit\/hosted-worker\//.test(name);
-const isConnectorKitSrc = name => name.startsWith(`${CONNECTOR_KIT_SRC}/`);
+  VENDORED_APP_ROOTS.some(root => name.startsWith(`${root}/vendor/connector-kit/hosted-worker/`));
+const isConnectorKitSrc = name =>
+  name.startsWith(`${CONNECTOR_KIT_SRC}/`) ||
+  VENDORED_APP_ROOTS.some(root => name.startsWith(`${root}/vendor/connector-kit/`));
 const isExample = name => name.startsWith(`${EXAMPLES}/`);
 const isConnectorRecipe = name => CONNECTOR_RECIPES.some(r => name.startsWith(`apps/private/recipes/${r}/`));
 const isToolOrPrivateReadme = name => name === 'apps/private/README.md' || name === 'tools/sku-diff.mjs' || name === 'tools/lib/sku-diff.mjs';

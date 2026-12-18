@@ -918,15 +918,267 @@ test('HostedInstallDO preserves webhook dedup on alarm-schedule failure, rethrow
   const tcPoint = points.find((p) => p.blobs[2] === 'POST /internal/test-connection');
   assert.equal(tcPoint.doubles[1], 0);
 
-  // 3. Transient credential outage in alarm() rethrows so Cloudflare retries the alarm
+  // 3. Transient credential outage in alarm() rethrows a sanitized error so Cloudflare retries without leaking prose
   doInst.invalidateRuntime();
   credMode = 'outage';
-  await assert.rejects(() => doInst.alarm(), /alarm credentials unavailable/);
+  await assert.rejects(() => doInst.alarm(), (err) => {
+    assert.equal(err.name, 'HostedWorkerError');
+    assert.equal(err.code, 'http_503');
+    assert.equal(err.message, 'http_503');
+    return true;
+  });
 
-  // 4. Handler exception in alarm() rethrows so Cloudflare retries the alarm
+  // 4. Handler exception in alarm() rethrows a sanitized error (never raw provider secret/PII prose)
   credMode = 'ok';
   alarmThrow = true;
-  await assert.rejects(() => doInst.alarm(), /boom/);
+  await assert.rejects(() => doInst.alarm(), (err) => {
+    assert.equal(err.name, 'HostedWorkerError');
+    assert.equal(err.code, 'provider_timeout');
+    assert.ok(!err.message.includes('boom'));
+    return true;
+  });
+});
+
+test('HostedInstallDO enforces early 501 without signing key, invalidates runtime on credential refresh, scrubs diagnostics, fails closed on malformed 200 creds, and sanitizes cron/health readiness', async () => {
+  const appJwk = await generateEs256Jwk('k-app-sec');
+  const publicOnlyJwk = { kty: appJwk.kty, crv: appJwk.crv, x: appJwk.x, y: appJwk.y, kid: 'k-pub-only', use: 'sig', alg: 'ES256' };
+
+  // 1. /health reports jwksReady: false for public-only JWK (missing private `d`), never false success
+  const healthWorker = createHostedWorker({
+    service: 'storefront-app-demo',
+    appId: 'app-demo',
+    onScheduled: async () => {
+      throw Object.assign(new Error('secret=SUPER_SECRET_CRON_MARKER email=alice@example.com'), { code: 'sync_failed' });
+    },
+  });
+  const pubOnlyHealthRes = await healthWorker.fetch(new Request('https://worker.example.invalid/health'), {
+    APP_PRIVATE_JWK: JSON.stringify(publicOnlyJwk),
+  });
+  assert.equal(pubOnlyHealthRes.status, 200);
+  const pubOnlyHealth = await pubOnlyHealthRes.json();
+  assert.equal(pubOnlyHealth.jwksReady, false);
+  assert.equal(pubOnlyHealth.keyCount, 0);
+
+  // 2. scheduled() rethrows sanitized error without leaking raw provider prose
+  await assert.rejects(
+    () => healthWorker.scheduled({ cron: '*/5 * * * *' }, { APP_SLUG: 'demo' }),
+    (err) => {
+      assert.equal(err.name, 'HostedWorkerError');
+      assert.equal(err.code, 'sync_failed');
+      assert.ok(!err.message.includes('SUPER_SECRET_CRON_MARKER'));
+      assert.ok(!err.message.includes('alice@example.com'));
+      return true;
+    },
+  );
+
+  // 3. Missing adapter.testConnection returns 501 with 0 providerCalls even with NO signing key and NO clientId
+  const pointsNoAdapter = [];
+  const NoAdapterDO = createInstallDurableObject({ service: 'demo', appSlug: 'demo', provider: 'demo' });
+  const noAdapterInst = new NoAdapterDO(
+    { storage: { sql: createMemorySql() } },
+    { APP_SLUG: 'demo', APP_USAGE_ANALYTICS: { writeDataPoint: (p) => pointsNoAdapter.push(p) } },
+    { fetchImpl: async () => { throw new Error('must not fetch'); }, logWrite: () => {} },
+  );
+  const noAdapterRes = await noAdapterInst.fetch(
+    new Request('https://do.invalid/internal/test-connection', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-tot-storefront-origin': 'https://storefront.tokenoftrust.store' },
+      body: JSON.stringify({ tenantId: 'acme.example', installId: 'inst_1', env: 'test' }),
+    }),
+  );
+  assert.equal(noAdapterRes.status, 501);
+  const noAdapterBody = await noAdapterRes.json();
+  assert.equal(noAdapterBody.code, 'test_connection_not_implemented');
+  assert.equal(pointsNoAdapter.at(-1).doubles[1], 0);
+
+  // 4. Credential refresh invalidates cached runtime even when keyVersion/updatedAt are unchanged;
+  //    diagnostics scrub secret/PII fields and prevent overriding authoritative contract fields.
+  let nowMs = Date.UTC(2026, 11, 17, 20, 0, 0);
+  let credGeneration = 1;
+  let credMode = 'ok';
+  let probeShouldFail = false;
+  const seenRuntimeKeys = [];
+
+  const mockFetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/api/apps/oauth/token')) {
+      return new Response(JSON.stringify({ access_token: 'tok-1', token_type: 'Bearer', expires_in: 300 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (u.includes('/api/apps/internal/provider-credentials')) {
+      if (credMode === 'malformed_200') {
+        return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(
+        JSON.stringify({
+          providers: [
+            {
+              provider: 'demo',
+              credentialSource: 'tenant',
+              keyVersion: 1,
+              updatedAt: '2026-12-17T20:00:00Z',
+              credentials: { API_KEY: `gen-${credGeneration}` },
+              config: {},
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    throw new Error(`Unexpected fetch: ${u}`);
+  };
+
+  const HardenedDO = createInstallDurableObject({
+    service: 'storefront-app-demo',
+    appSlug: 'demo',
+    provider: 'demo',
+    createRuntime({ hydrated }) {
+      return { activeKey: hydrated.credentials.API_KEY };
+    },
+    async onWebhook({ runtime }) {
+      seenRuntimeKeys.push(runtime.activeKey);
+      return { providerCalls: 1 };
+    },
+    async testConnection() {
+      if (probeShouldFail) {
+        return {
+          ok: false,
+          code: 'auth_rejected',
+          status: 401,
+          providerStatus: 401,
+          error: 'RAW_SECRET_API_KEY_LEAK_12345',
+        };
+      }
+      return {
+        ok: true,
+        providerCalls: 1,
+        providerSummary: {
+          ok: false,
+          provider: 'spoofed',
+          apiKey: 'SECRET_SHOULD_REDACT',
+          email: 'customer@example.com',
+          warehousesCount: 3,
+        },
+      };
+    },
+    async getStatusDetails() {
+      return {
+        configured: false,
+        tenantId: 'spoofed-tenant',
+        token: 'SECRET_STATUS_TOKEN',
+        queueDepth: 2,
+      };
+    },
+  });
+
+  const analyticsPts = [];
+  const hardened = new HardenedDO(
+    { storage: { sql: createMemorySql() } },
+    {
+      APP_SLUG: 'demo',
+      WORKER_ENV: 'preview',
+      APP_PRIVATE_JWK: JSON.stringify(appJwk),
+      APP_USAGE_ANALYTICS: { writeDataPoint: (p) => analyticsPts.push(p) },
+    },
+    { fetchImpl: mockFetch, now: () => nowMs, credentialTtlMs: 1_000, logWrite: () => {} },
+  );
+
+  // First webhook hydrates gen-1
+  const wh1 = await hardened.fetch(
+    new Request('https://do.invalid/internal/webhook', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-tot-storefront-origin': 'https://storefront.tokenoftrust.store',
+        'x-tot-tenant-id': 'acme.example',
+        'x-tot-install-env': 'test',
+        'x-tot-install-id': 'inst_1',
+        'x-tot-signed-client-id': 'cli_1',
+      },
+      body: JSON.stringify({ id: 'evt-gen-1', type: 'com.tokenoftrust.storefront.order.created' }),
+    }),
+  );
+  assert.equal(wh1.status, 202);
+  assert.deepEqual(seenRuntimeKeys, ['gen-1']);
+
+  // Advance clock past TTL; Vault now returns gen-2 with same keyVersion/updatedAt -> runtime MUST refresh to gen-2
+  nowMs += 2_000;
+  credGeneration = 2;
+  const wh2 = await hardened.fetch(
+    new Request('https://do.invalid/internal/webhook', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-tot-storefront-origin': 'https://storefront.tokenoftrust.store',
+        'x-tot-tenant-id': 'acme.example',
+        'x-tot-install-env': 'test',
+        'x-tot-install-id': 'inst_1',
+        'x-tot-signed-client-id': 'cli_1',
+      },
+      body: JSON.stringify({ id: 'evt-gen-2', type: 'com.tokenoftrust.storefront.order.created' }),
+    }),
+  );
+  assert.equal(wh2.status, 202);
+  assert.deepEqual(seenRuntimeKeys, ['gen-1', 'gen-2']);
+
+  // Diagnostics: test-connection success scrubs secrets/PII and protects reserved contract keys
+  const tcOk = await hardened.fetch(
+    new Request('https://do.invalid/internal/test-connection', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-tot-storefront-origin': 'https://storefront.tokenoftrust.store' },
+      body: JSON.stringify({ tenantId: 'acme.example', installId: 'inst_1', env: 'test' }),
+    }),
+  );
+  assert.equal(tcOk.status, 200);
+  const tcOkBody = await tcOk.json();
+  assert.equal(tcOkBody.ok, true);
+  assert.equal(tcOkBody.provider, 'demo');
+  assert.equal(tcOkBody.warehousesCount, 3);
+  assert.equal(tcOkBody.apiKey, '[secret]');
+  assert.equal(tcOkBody.email, '[redacted]');
+  assert.ok(!JSON.stringify(tcOkBody).includes('SECRET_SHOULD_REDACT'));
+
+  // Diagnostics: test-connection refusal never echoes raw adapter error strings
+  probeShouldFail = true;
+  const tcFail = await hardened.fetch(
+    new Request('https://do.invalid/internal/test-connection', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-tot-storefront-origin': 'https://storefront.tokenoftrust.store' },
+      body: JSON.stringify({ tenantId: 'acme.example', installId: 'inst_1', env: 'test' }),
+    }),
+  );
+  assert.equal(tcFail.status, 401);
+  const tcFailBody = await tcFail.json();
+  assert.equal(tcFailBody.ok, false);
+  assert.equal(tcFailBody.code, 'auth_rejected');
+  assert.ok(!JSON.stringify(tcFailBody).includes('RAW_SECRET_API_KEY_LEAK_12345'));
+
+  // Diagnostics: GET /internal/status scrubs secrets and protects reserved contract fields
+  const stRes = await hardened.fetch(new Request('https://do.invalid/internal/status', { method: 'GET' }));
+  assert.equal(stRes.status, 200);
+  const stBody = await stRes.json();
+  assert.equal(stBody.configured, true);
+  assert.equal(stBody.tenantId, 'acme.example');
+  assert.equal(stBody.queueDepth, 2);
+  assert.equal(stBody.token, '[secret]');
+  assert.ok(!JSON.stringify(stBody).includes('SECRET_STATUS_TOKEN'));
+
+  // 5. Malformed HTTP 200 `{}` from provider-credentials fails closed as malformed_credentials_response
+  //    and alarm() records error telemetry + rethrows sanitized error (never silently treated as not_configured)
+  hardened.invalidateRuntime();
+  credMode = 'malformed_200';
+  const beforePts = analyticsPts.length;
+  await assert.rejects(() => hardened.alarm(), (err) => {
+    assert.equal(err.name, 'HostedWorkerError');
+    assert.equal(err.code, 'malformed_credentials_response');
+    return true;
+  });
+  assert.equal(analyticsPts.length, beforePts + 1);
+  assert.equal(analyticsPts.at(-1).blobs[2], 'alarm');
+  assert.equal(analyticsPts.at(-1).blobs[3], 'error');
+  assert.equal(analyticsPts.at(-1).doubles[3], 1);
 });
 
 // ---------------------------------------------------------------------------
@@ -1022,6 +1274,9 @@ if [ "$1" = "deploy" ]; then
   if [ "\${STUB_DEPLOY_MODE:-ok}" = "no_version" ]; then
     echo "Deployed without version line"
     exit 0
+  elif [ "\${STUB_DEPLOY_MODE:-ok}" = "malformed_version" ]; then
+    echo "Current Version ID: 11111111-2222-3333-4444-555555555555INVALID"
+    exit 0
   fi
   echo "Current Version ID: 11111111-2222-3333-4444-555555555555"
   exit 0
@@ -1032,6 +1287,9 @@ if [ "$1" = "secret" ] && [ "$2" = "list" ]; then
     exit 1
   elif [ "\${STUB_LIST_MODE:-empty}" = "malformed" ]; then
     echo '[{}]'
+    exit 0
+  elif [ "\${STUB_LIST_MODE:-empty}" = "malformed_type" ]; then
+    echo '[{"name":"OTHER","type":{}}]'
     exit 0
   elif [ "\${STUB_LIST_MODE:-empty}" = "existing" ]; then
     echo '[{"name":"APP_PRIVATE_JWK","type":"secret_text"}]'
@@ -1053,8 +1311,8 @@ exit 1
     );
     chmodSync(stubWrangler, 0o755);
 
-    // 1. Fails closed when secret list errors or contains malformed entries ([{}])
-    for (const mode of ['fail', 'malformed']) {
+    // 1. Fails closed when secret list errors or contains malformed entries ([{}] or non-string type)
+    for (const mode of ['fail', 'malformed', 'malformed_type']) {
       const listFail = await runAsync(join(repo, 'scripts/provision.sh'), ['--env=preview', `--health-url=${healthOrigin}`], {
         env: { PATH: process.env.PATH, CLOUDFLARE_API_TOKEN: 'stub-tok', WRANGLER_BIN: stubWrangler, STUB_LIST_MODE: mode },
       });
@@ -1107,15 +1365,31 @@ exit 1
       env: { PATH: process.env.PATH, CLOUDFLARE_API_TOKEN: 'stub-tok', WRANGLER_BIN: stubWrangler, STUB_DEPLOY_MODE: 'no_version' },
     });
     assert.equal(noVersionDeploy.status, 1);
-    assert.match(noVersionDeploy.stderr, /could not parse Current Version ID/);
+    assert.match(noVersionDeploy.stderr, /Current Version ID/);
 
-    // 5. Missing top-level guard refuses deploy
-    writeFileSync(join(repo, 'wrangler.toml'), validWrangler.replace('tot-app-demo-unconfigured-do-not-deploy', 'tot-app-demo'));
-    const badGuard = await runAsync(join(repo, 'scripts/deploy.sh'), ['--env=preview', '--dry-run'], {
+    // 4c. deploy.sh fails closed on malformed Current Version ID with trailing garbage (no silent truncation)
+    const malformedVersionDeploy = await runAsync(join(repo, 'scripts/deploy.sh'), ['--env=preview', `--health-url=${healthOrigin}`], {
+      env: { PATH: process.env.PATH, CLOUDFLARE_API_TOKEN: 'stub-tok', WRANGLER_BIN: stubWrangler, STUB_DEPLOY_MODE: 'malformed_version' },
+    });
+    assert.equal(malformedVersionDeploy.status, 1);
+    assert.match(malformedVersionDeploy.stderr, /Current Version ID/);
+
+    // 5. Missing top-level guard refuses deploy & provision EVEN WHEN [env.preview] has a matching name
+    writeFileSync(
+      join(repo, 'wrangler.toml'),
+      'name = "tot-app-demo-unsafe"\nmain = "worker/index.mjs"\n\n[env.preview]\nname = "tot-app-demo-unconfigured-do-not-deploy"\n',
+    );
+    const badGuardDeploy = await runAsync(join(repo, 'scripts/deploy.sh'), ['--env=preview', '--dry-run'], {
+      env: { PATH: process.env.PATH, WRANGLER_BIN: stubWrangler },
+    });
+    assert.equal(badGuardDeploy.status, 1);
+    assert.match(badGuardDeploy.stderr, /unconfigured-do-not-deploy/);
+
+    const badGuardProv = await runAsync(join(repo, 'scripts/provision.sh'), ['--env=preview', '--dry-run'], {
       env: { PATH: process.env.PATH },
     });
-    assert.equal(badGuard.status, 1);
-    assert.match(badGuard.stderr, /unconfigured-do-not-deploy/);
+    assert.equal(badGuardProv.status, 1);
+    assert.match(badGuardProv.stderr, /unconfigured-do-not-deploy/);
   } finally {
     await new Promise((r) => server.close(r));
   }

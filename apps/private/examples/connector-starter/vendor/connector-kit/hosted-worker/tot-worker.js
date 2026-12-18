@@ -55,6 +55,42 @@ export function derivePublicJwk(jwk, fallbackKid) {
   return pub;
 }
 
+function signingAlgorithmForJwk(jwk) {
+  if (!jwk || typeof jwk !== 'object' || Array.isArray(jwk)) return null;
+  const d = lookupOwn(jwk, 'd');
+  if (typeof d !== 'string' || !d.trim()) return null;
+  const kty = lookupOwn(jwk, 'kty');
+  if (kty === 'EC' && lookupOwn(jwk, 'crv') === 'P-256') {
+    const x = lookupOwn(jwk, 'x');
+    const y = lookupOwn(jwk, 'y');
+    if (typeof x !== 'string' || !x.trim() || typeof y !== 'string' || !y.trim()) return null;
+    return { name: 'ECDSA', namedCurve: 'P-256' };
+  }
+  if (kty === 'RSA') {
+    const n = lookupOwn(jwk, 'n');
+    const e = lookupOwn(jwk, 'e');
+    if (typeof n !== 'string' || !n.trim() || typeof e !== 'string' || !e.trim()) return null;
+    return { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
+  }
+  return null;
+}
+
+/**
+ * Verify that a configured signing key can actually be imported by WebCrypto
+ * for `private_key_jwt` signing (EC P-256 / ES256 or RSA / RS256).
+ */
+export async function verifySigningKeyReady(privateKey) {
+  const algorithm = signingAlgorithmForJwk(privateKey);
+  if (!algorithm) return false;
+  try {
+    const { alg: _alg, key_ops: _ops, use: _use, ...material } = privateKey;
+    const imported = await crypto.subtle.importKey('jwk', material, algorithm, false, ['sign']);
+    return Boolean(imported && imported.type === 'private');
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Parse the Worker's configured signing key + public JWKS (supports dual-kid rotation).
  *
@@ -81,6 +117,9 @@ export function resolveWorkerSigningConfig(env = {}) {
     privateKey = JSON.parse(rawPrivate);
     if (!privateKey || typeof privateKey !== 'object' || Array.isArray(privateKey)) {
       throw new TypeError('APP_PRIVATE_JWK must be a JWK JSON object');
+    }
+    if (!signingAlgorithmForJwk(privateKey)) {
+      throw new TypeError('APP_PRIVATE_JWK must be a private EC P-256 or RSA JWK');
     }
     const embeddedKid = lookupOwn(privateKey, 'kid');
     if (!keyId && typeof embeddedKid === 'string' && embeddedKid.trim()) {
@@ -242,9 +281,16 @@ export async function fetchProviderCredentials({
     await res.body?.cancel?.().catch?.(() => {});
     return { loaded: false, reason: `http_${res.status}`, status: res.status, credentials: {}, config: {} };
   }
-  const body = await res.json();
-  const providers = Array.isArray(body?.providers) ? body.providers : [];
-  const match = providers.find((p) => p && p.provider === provider.trim()) ?? null;
+  let body;
+  try {
+    body = await res.json();
+  } catch {
+    return { loaded: false, reason: 'malformed_credentials_response', status: res.status, credentials: {}, config: {} };
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body) || !Array.isArray(body.providers)) {
+    return { loaded: false, reason: 'malformed_credentials_response', status: res.status, credentials: {}, config: {} };
+  }
+  const match = body.providers.find((p) => p && typeof p === 'object' && p.provider === provider.trim()) ?? null;
   if (!match) {
     return { loaded: false, reason: 'not_configured', credentials: {}, config: {} };
   }

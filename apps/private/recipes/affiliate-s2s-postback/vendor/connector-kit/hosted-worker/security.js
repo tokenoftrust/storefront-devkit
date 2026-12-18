@@ -169,6 +169,23 @@ export function safeErrorSummary(err) {
 }
 
 /**
+ * Construct a sanitized Error suitable for rethrowing to Cloudflare Workers /
+ * Durable Objects retry machinery without leaking raw provider exception prose
+ * or PII into Workers Logs.
+ */
+export function createSafeError(err, fallbackCode = 'internal_error') {
+  const summary = safeErrorSummary(err);
+  const code = summary.code === 'error' && fallbackCode ? safeCode(fallbackCode) : summary.code;
+  const sanitized = new Error(code);
+  sanitized.name = 'HostedWorkerError';
+  sanitized.code = code;
+  if (summary.status !== undefined) sanitized.status = summary.status;
+  if (summary.requestId !== undefined) sanitized.requestId = summary.requestId;
+  if (summary.diagnosticRef !== undefined) sanitized.diagnosticRef = summary.diagnosticRef;
+  return sanitized;
+}
+
+/**
  * Create a structured JSON logger adhering to the Hosted Private Apps diagnostics contract:
  *   { at, event, service, appId, env, tenantId, installId, requestId, durationMs, outcome, errorCode }
  */

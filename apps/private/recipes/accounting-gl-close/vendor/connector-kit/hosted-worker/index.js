@@ -7,6 +7,7 @@ export {
   safeFetch,
   scrubForLog,
   safeErrorSummary,
+  createSafeError,
   createStructuredLogger,
 } from './security.js';
 
@@ -29,6 +30,7 @@ export {
 export {
   DEFAULT_PROVIDER_CREDENTIALS_PATH,
   derivePublicJwk,
+  verifySigningKeyReady,
   resolveWorkerSigningConfig,
   refusalBody,
   createWorkerTot,

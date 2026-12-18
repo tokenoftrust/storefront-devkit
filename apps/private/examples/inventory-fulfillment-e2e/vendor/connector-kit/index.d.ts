@@ -1098,6 +1098,7 @@ export interface SafeErrorSummary {
   diagnosticRef?: string;
 }
 export function safeErrorSummary(err: unknown): SafeErrorSummary;
+export function createSafeError(err: unknown, fallbackCode?: string): Error & { code: string; status?: number; requestId?: string; diagnosticRef?: string };
 
 export interface StructuredLogRecord {
   at: string;
@@ -1207,6 +1208,7 @@ export interface WorkerSigningConfig {
 }
 
 export function derivePublicJwk(jwk: Jwk, fallbackKid?: string): PublicSigningJwk;
+export function verifySigningKeyReady(privateKey: Jwk | null | undefined): Promise<boolean>;
 export function resolveWorkerSigningConfig(env?: Record<string, unknown>): WorkerSigningConfig;
 export function refusalBody(err: ApiError): { code: string; holds?: string[]; field?: string; index?: number; reasons?: string[] };
 

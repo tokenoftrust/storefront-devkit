@@ -11,13 +11,48 @@
 import { safeCode } from '../errors.js';
 import { writeUsageDataPoint } from './analytics.js';
 import { createDoStateStore, createFifoQueue, createSeenEventsStore } from './do-state-store.js';
-import { createStructuredLogger, lookupOwn } from './security.js';
+import { createSafeError, createStructuredLogger, lookupOwn, scrubForLog } from './security.js';
 import { createWorkerTot, fetchProviderCredentials, resolveWorkerSigningConfig } from './tot-worker.js';
 
 const META_KEY = 'meta:install';
 const DIAG_KEY = 'meta:diagnostics';
 const DEFAULT_CREDENTIAL_TTL_MS = 60_000;
 const DEFAULT_SEEN_TTL_SECONDS = 24 * 60 * 60;
+const TEST_CONNECTION_RESERVED_KEYS = new Set([
+  'ok',
+  'provider',
+  'credentialSource',
+  'keyVersion',
+  'checkedAt',
+  'code',
+  'error',
+  'status',
+]);
+const STATUS_RESERVED_KEYS = new Set([
+  'configured',
+  'tenantId',
+  'env',
+  'installId',
+  'hasClientId',
+  'credentialSource',
+  'keyVersion',
+  'lastWebhookAt',
+  'lastAlarmAt',
+  'lastErrorCode',
+  'counts',
+]);
+
+function sanitizeDiagnosticsExtra(raw, reservedKeys) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const scrubbed = scrubForLog(raw, 4);
+  if (!scrubbed || typeof scrubbed !== 'object') return {};
+  const out = Object.create(null);
+  for (const [k, v] of Object.entries(scrubbed)) {
+    if (reservedKeys.has(k) || v === undefined) continue;
+    out[k] = v;
+  }
+  return out;
+}
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -90,6 +125,8 @@ export class HostedInstallDO {
     // Strictly in-memory runtime/credential cache — never written to DO SQLite.
     this.cachedCreds = null;
     this.cachedCredsAt = 0;
+    this.cachedCredsScope = null;
+    this.credentialGeneration = 0;
     this.cachedRuntime = null;
     this.runtimeFingerprint = null;
   }
@@ -146,6 +183,8 @@ export class HostedInstallDO {
   invalidateRuntime() {
     this.cachedCreds = null;
     this.cachedCredsAt = 0;
+    this.cachedCredsScope = null;
+    this.credentialGeneration += 1;
     this.cachedRuntime = null;
     this.runtimeFingerprint = null;
   }
@@ -173,7 +212,13 @@ export class HostedInstallDO {
   }
 
   async hydrateCredentials(meta, tot, { force = false } = {}) {
-    if (!force && this.cachedCreds && this.now() - this.cachedCredsAt < this.credentialTtlMs) {
+    const scope = JSON.stringify([meta.storefrontOrigin, meta.tenantId, meta.installId, meta.clientId]);
+    if (
+      !force &&
+      this.cachedCreds &&
+      this.cachedCredsScope === scope &&
+      this.now() - this.cachedCredsAt < this.credentialTtlMs
+    ) {
       return this.cachedCreds;
     }
     const fetched = await fetchProviderCredentials({
@@ -190,6 +235,12 @@ export class HostedInstallDO {
     }
     this.cachedCreds = fetched;
     this.cachedCredsAt = this.now();
+    this.cachedCredsScope = scope;
+    // Every fresh credential hydration bumps generation and evicts any prior cached runtime
+    // so rotated credentials or config changes are never masked by a stale runtime instance.
+    this.credentialGeneration += 1;
+    this.cachedRuntime = null;
+    this.runtimeFingerprint = null;
     await this.updateDiagnostics((d) => ({
       ...d,
       credentialSource: fetched.credentialSource ?? null,
@@ -205,7 +256,16 @@ export class HostedInstallDO {
     if (!hydrated.loaded) {
       return { ok: false, reason: hydrated.reason, status: hydrated.status, tot, hydrated };
     }
-    const fingerprint = `${meta.storefrontOrigin}|${meta.tenantId}|${meta.installId}|${hydrated.credentialSource}|${hydrated.keyVersion}|${hydrated.updatedAt ?? ''}`;
+    const fingerprint = JSON.stringify([
+      meta.storefrontOrigin,
+      meta.tenantId,
+      meta.installId,
+      meta.clientId,
+      hydrated.credentialSource ?? '',
+      hydrated.keyVersion ?? '',
+      hydrated.updatedAt ?? '',
+      this.credentialGeneration,
+    ]);
     if (!forceRefresh && this.cachedRuntime && this.runtimeFingerprint === fingerprint) {
       return { ok: true, runtime: this.cachedRuntime, tot, hydrated };
     }
@@ -496,6 +556,21 @@ export class HostedInstallDO {
       });
     };
 
+    if (typeof this.adapter.testConnection !== 'function') {
+      const checkedAt = new Date(this.now()).toISOString();
+      emitUsage('not_implemented', { providerCalls: 0, errorCount: 1 });
+      return jsonResponse(
+        {
+          ok: false,
+          provider: this.provider,
+          code: 'test_connection_not_implemented',
+          error: 'Connection test is not implemented for this connector.',
+          checkedAt,
+        },
+        501,
+      );
+    }
+
     if (!meta.clientId) {
       emitUsage('client_id_missing', { errorCount: 1 });
       return jsonResponse(
@@ -508,6 +583,7 @@ export class HostedInstallDO {
       );
     }
 
+    let probeStarted = false;
     try {
       const loaded = await this.getRuntime(meta, { forceRefresh: true, forTestConnection: true });
       if (!loaded.ok) {
@@ -526,21 +602,7 @@ export class HostedInstallDO {
         );
       }
 
-      if (typeof this.adapter.testConnection !== 'function') {
-        const checkedAt = new Date(this.now()).toISOString();
-        emitUsage('not_implemented', { providerCalls: 0, errorCount: 1 });
-        return jsonResponse(
-          {
-            ok: false,
-            provider: this.provider,
-            code: 'test_connection_not_implemented',
-            error: 'Connection test is not implemented for this connector.',
-            checkedAt,
-          },
-          501,
-        );
-      }
-
+      probeStarted = true;
       const probe = await this.adapter.testConnection({
         meta,
         runtime: loaded.runtime,
@@ -554,7 +616,8 @@ export class HostedInstallDO {
       const checkedAt = new Date(this.now()).toISOString();
       if (probe && probe.ok === false) {
         const code = safeCode(probe.code ?? 'provider_test_failed');
-        const status = Number.isInteger(probe.status) ? probe.status : 502;
+        const status = Number.isInteger(probe.status) && probe.status >= 400 && probe.status <= 599 ? probe.status : 502;
+        const providerStatus = Number.isInteger(probe.providerStatus) ? probe.providerStatus : undefined;
         await this.updateDiagnostics((d) => ({
           ...d,
           lastErrorCode: code,
@@ -562,7 +625,7 @@ export class HostedInstallDO {
         }));
         emitUsage('provider_refused', {
           providerCalls: probe.providerCalls ?? 0,
-          providerStatus: probe.providerStatus ?? status,
+          providerStatus: providerStatus ?? status,
           errorCount: 1,
         });
         return jsonResponse(
@@ -570,21 +633,21 @@ export class HostedInstallDO {
             ok: false,
             provider: this.provider,
             code,
-            status: probe.providerStatus ?? undefined,
-            error: typeof probe.error === 'string' ? probe.error : 'Provider connection test failed.',
+            status: providerStatus,
+            error:
+              status === 401 || status === 403
+                ? 'Provider rejected the configured credentials.'
+                : 'Provider connection test failed.',
             checkedAt,
           },
           status,
         );
       }
 
-      const providerSummary =
-        probe && typeof probe.providerSummary === 'object' && probe.providerSummary !== null
-          ? probe.providerSummary
-          : {};
+      const safeSummary = sanitizeDiagnosticsExtra(probe?.providerSummary, TEST_CONNECTION_RESERVED_KEYS);
       emitUsage('ok', {
         providerCalls: probe?.providerCalls ?? 0,
-        providerStatus: probe?.providerStatus ?? 200,
+        providerStatus: Number.isInteger(probe?.providerStatus) ? probe.providerStatus : 200,
       });
       this.logger.log('hosted_worker.test_connection_ok', {
         tenantId: meta.tenantId,
@@ -595,12 +658,12 @@ export class HostedInstallDO {
       });
       return jsonResponse(
         {
+          ...safeSummary,
           ok: true,
           provider: this.provider,
           credentialSource: loaded.hydrated.credentialSource,
           keyVersion: loaded.hydrated.keyVersion,
           checkedAt,
-          ...providerSummary,
         },
         200,
       );
@@ -612,7 +675,7 @@ export class HostedInstallDO {
         lastErrorCode: code,
         counts: { ...d.counts, errors: d.counts.errors + 1 },
       }));
-      emitUsage('error', { providerCalls: 1, providerStatus: err?.status ?? '', errorCount: 1 });
+      emitUsage('error', { providerCalls: probeStarted ? 1 : 0, providerStatus: err?.status ?? '', errorCount: 1 });
       this.logger.error('hosted_worker.test_connection_failed', err, {
         tenantId: meta.tenantId,
         installId: meta.installId,
@@ -624,7 +687,7 @@ export class HostedInstallDO {
           ok: false,
           provider: this.provider,
           code,
-          status: err?.status ?? undefined,
+          status: Number.isInteger(err?.status) ? err.status : undefined,
           error: status === 401 ? 'Provider rejected the configured credentials.' : 'Provider connection test failed.',
           checkedAt: new Date(this.now()).toISOString(),
         },
@@ -637,10 +700,11 @@ export class HostedInstallDO {
     const startedAt = this.now();
     const meta = await this.loadMeta();
     const diag = await this.loadDiagnostics();
-    const extra =
+    const rawExtra =
       meta && typeof this.adapter.getStatusDetails === 'function'
         ? (await this.adapter.getStatusDetails({ meta, store: this.stateStore, env: this.env })) ?? {}
         : {};
+    const safeExtra = sanitizeDiagnosticsExtra(rawExtra, STATUS_RESERVED_KEYS);
 
     writeUsageDataPoint(this.env, {
       tenantId: meta?.tenantId ?? 'platform',
@@ -672,6 +736,7 @@ export class HostedInstallDO {
 
     return jsonResponse(
       {
+        ...safeExtra,
         configured: true,
         tenantId: meta.tenantId ?? null,
         env: meta.env ?? null,
@@ -683,7 +748,6 @@ export class HostedInstallDO {
         lastAlarmAt: diag.lastAlarmAt,
         lastErrorCode: diag.lastErrorCode,
         counts: diag.counts,
-        ...extra,
       },
       200,
     );
@@ -757,8 +821,9 @@ export class HostedInstallDO {
           installId: meta.installId,
           durationMs: Math.max(0, this.now() - startedAt),
         });
-        // Rethrow so Cloudflare Durable Objects retries the alarm with automatic backoff.
-        throw err;
+        // Rethrow a sanitized error so Cloudflare Durable Objects retries the alarm
+        // with automatic backoff without leaking raw exception prose into Workers Logs.
+        throw createSafeError(err, 'alarm_failed');
       }
     });
   }
