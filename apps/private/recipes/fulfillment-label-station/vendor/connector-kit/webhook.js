@@ -186,7 +186,7 @@ export class WebhookReceiver {
 
     let event;
     try {
-      event = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      event = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
     } catch {
       return refuse('body_not_json');
     }

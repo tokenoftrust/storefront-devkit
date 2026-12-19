@@ -1437,14 +1437,18 @@ exit 1
     });
     assert.equal(dryDeploy.status, 0, dryDeploy.stderr);
 
-    // 2. Skips key generation when APP_PRIVATE_JWK or legacy TOT_APP_PRIVATE_KEY_JWK already exists
-    for (const mode of ['existing', 'legacy']) {
-      const skipRes = await runAsync(join(repo, 'scripts/provision.sh'), ['--env=preview', `--health-url=${healthOrigin}`], {
-        env: { PATH: process.env.PATH, CLOUDFLARE_API_TOKEN: 'stub-tok', WRANGLER_BIN: stubWrangler, STUB_LIST_MODE: mode },
-      });
-      assert.equal(skipRes.status, 0, skipRes.stderr);
-      assert.match(skipRes.stdout, /leaving existing key untouched/);
-    }
+    // 2. Skips key generation when APP_PRIVATE_JWK already exists, and does NOT treat legacy TOT_APP_PRIVATE_KEY_JWK as sufficient
+    const skipRes = await runAsync(join(repo, 'scripts/provision.sh'), ['--env=preview', `--health-url=${healthOrigin}`], {
+      env: { PATH: process.env.PATH, CLOUDFLARE_API_TOKEN: 'stub-tok', WRANGLER_BIN: stubWrangler, STUB_LIST_MODE: 'existing' },
+    });
+    assert.equal(skipRes.status, 0, skipRes.stderr);
+    assert.match(skipRes.stdout, /leaving existing key untouched/);
+
+    const legacyOnlyRes = await runAsync(join(repo, 'scripts/provision.sh'), ['--env=preview', `--health-url=${healthOrigin}`], {
+      env: { PATH: process.env.PATH, CLOUDFLARE_API_TOKEN: 'stub-tok', WRANGLER_BIN: stubWrangler, STUB_LIST_MODE: 'legacy' },
+    });
+    assert.equal(legacyOnlyRes.status, 0, legacyOnlyRes.stderr);
+    assert.match(legacyOnlyRes.stdout, /Uploaded APP_PRIVATE_JWK secret/);
 
     // 3. Generates valid ES256 JWK via stdin pipe when absent without printing private `d` field
     const genRes = await runAsync(join(repo, 'scripts/provision.sh'), ['--env=preview', `--health-url=${healthOrigin}`], {

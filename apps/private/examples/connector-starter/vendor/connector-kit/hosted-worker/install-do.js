@@ -389,7 +389,7 @@ export class HostedInstallDO {
 
     let event;
     try {
-      event = JSON.parse(new TextDecoder().decode(rawBody));
+      event = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(rawBody));
     } catch {
       recordUsage('invalid_json', { errorCount: 1 });
       return jsonResponse({ error: 'invalid_json' }, 400);

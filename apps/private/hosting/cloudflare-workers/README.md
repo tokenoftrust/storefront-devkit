@@ -175,7 +175,7 @@ Live and UAT tenant testing must never run off a developer laptop. Self-managed 
 1. **`scripts/provision.sh`** (from [`provision.sh.template`](./provision.sh.template)) — idempotent one-time operator bootstrap:
    - Connector developer ships and validates `./scripts/provision.sh --env=preview --dry-run`.
    - Platform operator runs `./scripts/provision.sh --env=<preview|production>` from a privileged environment with non-interactive `CLOUDFLARE_API_TOKEN` resolution (never interactive `wrangler login`).
-   - Checks `wrangler secret list --format json` fail-closed for `APP_PRIVATE_JWK` (and legacy `TOT_APP_PRIVATE_KEY_JWK`) and generates + pipes an ES256 JWK via stdin **only if absent** (never printing key bytes or overwriting an existing signing key).
+   - Checks `wrangler secret list --format json` fail-closed for `APP_PRIVATE_JWK` and generates + pipes an ES256 JWK via stdin **only if absent** (never printing key bytes or overwriting an existing signing key).
    - Verifies live `GET /health` (`jwksReady: true`) and `GET /.well-known/jwks.json`.
 2. **`scripts/deploy.sh`** (from [`deploy.sh.template`](./deploy.sh.template)) — repeatable maintainer/CI deploy:
    - Requires explicit `--env=preview|production` (no silent default).
