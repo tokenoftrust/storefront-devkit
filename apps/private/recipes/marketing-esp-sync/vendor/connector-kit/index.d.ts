@@ -1426,3 +1426,148 @@ export function createHostedWorker(options?: HostedWorkerOptions): {
   fetch(request: Request, env?: Record<string, unknown>, ctx?: unknown): Promise<Response>;
   scheduled(event: { cron?: string; scheduledTime?: number }, env?: Record<string, unknown>, ctx?: unknown): Promise<void>;
 };
+
+// Hosted-app continuous delivery (CD) edge-safe helpers.
+
+export const DIGEST_RE: RegExp;
+export const COMPATIBILITY_DATE_RE: RegExp;
+export const DO_BINDING_NAME_RE: RegExp;
+export const DO_CLASS_NAME_RE: RegExp;
+export const MIGRATION_TAG_RE: RegExp;
+export const ENTRY_PATH_RE: RegExp;
+export const ALLOWED_BUNDLE_EXTENSIONS: readonly [
+  '.mjs',
+  '.js',
+  '.cjs',
+  '.wasm',
+  '.json',
+  '.txt',
+  '.bin',
+  '.html',
+  '.css',
+  '.svg',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.ico',
+  '.map',
+];
+export const FORBIDDEN_ARTIFACT_BASENAMES: readonly string[];
+export const FORBIDDEN_INFRA_KEYS: readonly string[];
+
+export interface HostedArtifactEntry {
+  path: string;
+  bytes: Uint8Array | string;
+}
+
+export interface HostedArtifactFileRecord {
+  path: string;
+  size: number;
+  sha256: string;
+}
+
+export interface HostedReleaseDigests {
+  snapshotDigest?: string;
+  manifestDigest: string;
+  scopesDigest: string;
+  infraDigest: string;
+}
+
+export interface HostedReleaseDigestsResult {
+  snapshotDigest: string;
+  manifestDigest: string;
+  scopesDigest: string;
+  infraDigest: string;
+  manifest: Record<string, unknown>;
+  infraDescriptor: Record<string, unknown>;
+  normalizedScopes: string[];
+  files: HostedArtifactFileRecord[];
+}
+
+export interface HostedDurableObjectBinding {
+  name: string;
+  class_name: string;
+}
+
+export interface HostedDurableObjectMigration {
+  tag: string;
+  new_sqlite_classes?: string[];
+  new_classes?: string[];
+  deleted_classes?: string[];
+  renamed_classes?: Array<{ from: string; to: string }>;
+}
+
+export interface HostedInfraDescriptor {
+  main?: string;
+  compatibility_date?: string;
+  compatibility_flags?: string[];
+  workers_dev?: true;
+  durable_objects?: {
+    bindings: HostedDurableObjectBinding[];
+  };
+  migrations?: HostedDurableObjectMigration[];
+}
+
+export interface ValidatedHostedInfraDescriptor {
+  main: string;
+  compatibility_date: string;
+  compatibility_flags: string[];
+  workers_dev: true;
+  durable_objects: {
+    bindings: HostedDurableObjectBinding[];
+  };
+  migrations: Array<{
+    tag: string;
+    new_sqlite_classes?: string[];
+    new_classes?: string[];
+  }>;
+}
+
+export type HostedDurableObjectDeclaration = string | HostedDurableObjectBinding;
+
+export interface ValidateInfraDescriptorOptions {
+  manifest?: {
+    durableObjects?: HostedDurableObjectDeclaration[];
+    durable_objects?: HostedDurableObjectDeclaration[];
+    [key: string]: unknown;
+  } | null;
+  durableObjects?: HostedDurableObjectDeclaration[];
+  durable_objects?: HostedDurableObjectDeclaration[];
+  allowedDurableObjects?: Iterable<HostedDurableObjectDeclaration>;
+  allowDestructiveMigrations?: boolean;
+  [key: string]: unknown;
+}
+
+export type LocalCdReleaseChangedDigestField = 'manifestDigest' | 'scopesDigest' | 'infraDigest';
+
+export interface LocalCdReleaseDiffReason {
+  code: string;
+  message: string;
+}
+
+export interface LocalCdReleaseDiffVerdict {
+  scope: 'local-digest-only';
+  eligible: boolean;
+  changedDigests: LocalCdReleaseChangedDigestField[];
+  reasons: LocalCdReleaseDiffReason[];
+  requiresLeadApproval: boolean;
+}
+
+export function canonicalizeJson(value: unknown): string;
+export function computeCanonicalDigest(input: unknown): Promise<string>;
+export function validateRelativeArtifactPath(relPath: string): string;
+export function validateArtifactFilePath(relPath: string): { kind: 'metadata' | 'bundle'; relPath: string };
+export function computeHostedReleaseDigestsFromEntries(
+  entries: Iterable<HostedArtifactEntry>,
+): Promise<HostedReleaseDigestsResult>;
+export function findDestructiveDoMigrations(infraDescriptor: unknown): string[];
+export function validateInfraDescriptor(
+  descriptor: HostedInfraDescriptor | Record<string, unknown>,
+  manifestOrOptions?: ValidateInfraDescriptorOptions | null,
+): ValidatedHostedInfraDescriptor;
+export function evaluateLocalCdReleaseDiff(
+  previousDigests: HostedReleaseDigests,
+  nextDigests: HostedReleaseDigests,
+  options?: { infraDescriptor?: HostedInfraDescriptor | Record<string, unknown> | null },
+): LocalCdReleaseDiffVerdict;

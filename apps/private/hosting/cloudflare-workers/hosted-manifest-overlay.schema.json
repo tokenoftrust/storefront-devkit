@@ -1,0 +1,42 @@
+{
+  "title": "Hosted App Manifest Durable Objects Extension Overlay",
+  "description": "Self-contained hosted-CD extension schema for the durableObjects (or durable_objects) declaration in tot-app.json when a Storefront-managed Cloudflare Worker binds Durable Objects in infra-descriptor.json. Canonical apps/private/contract/tot-app.schema.json currently sets additionalProperties: false without durableObjects (validating stateless zero-DO hosted apps directly); the Storefront hosted-app control plane accepts this durableObjects extension on hosted apps while upstream tot-app.schema.json sync is tracked separately.",
+  "type": "object",
+  "properties": {
+    "durableObjects": {
+      "$ref": "#/$defs/DurableObjectDeclarationList"
+    },
+    "durable_objects": {
+      "$ref": "#/$defs/DurableObjectDeclarationList"
+    }
+  },
+  "$defs": {
+    "DurableObjectDeclarationList": {
+      "type": "array",
+      "description": "Allowlist of Durable Object bindings permitted in infra-descriptor.json. Each entry may be a { name, class_name } pair or a non-empty string matching '<NAME>:<ClassName>', '<NAME>', or '<ClassName>'.",
+      "items": {
+        "oneOf": [
+          {
+            "type": "string",
+            "pattern": "^(?:[A-Z][A-Z0-9_]{0,63}:[A-Za-z][A-Za-z0-9_]{0,63}|[A-Za-z][A-Za-z0-9_]{0,63})$"
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "class_name"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+              },
+              "class_name": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

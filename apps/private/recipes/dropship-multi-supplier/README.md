@@ -2,7 +2,7 @@
 
 **Target systems:** Multi-warehouse 3PL routers, dropship supplier portals (e.g., Duoplane), and split-fulfillment connectors.
 
-**Contract pin:** `private-apps@1.8.1` (`connector-kit` `1.4.0`; see [`PIN.json`](./PIN.json)).
+**Contract pin:** `private-apps@1.8.1` (`connector-kit` `1.5.0`; see [`PIN.json`](./PIN.json)).
 
 **Manifests & Scopes:**
 - **Day-1 inventory-only manifest ([`inventory-only/tot-app.json`](./inventory-only/tot-app.json)):** `inventory:read`, `inventory:write`, `catalog:read` — no order access and no webhooks (`DUOPLANE_INVENTORY_ONLY=1`).

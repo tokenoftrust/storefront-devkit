@@ -303,7 +303,7 @@ export function createHostedWorker({
           }
           rawBytes = bounded.bytes;
           try {
-            parsed = JSON.parse(new TextDecoder().decode(rawBytes));
+            parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(rawBytes));
             if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
               return jsonResponse({ error: 'invalid_json' }, 400);
             }

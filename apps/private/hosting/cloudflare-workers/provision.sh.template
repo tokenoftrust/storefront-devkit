@@ -198,7 +198,7 @@ if [ "$DRY_RUN" = "1" ]; then
   echo "[dry-run] Would resolve CLOUDFLARE_API_TOKEN non-interactively (no wrangler login)"
   echo "[dry-run] Would run initial deploy: CI=1 wrangler deploy --env $ENVIRONMENT"
   echo "[dry-run] Would inspect secrets fail-closed: CI=1 wrangler secret list --env $ENVIRONMENT --format json"
-  echo "[dry-run] Would generate ES256 JWK and pipe via stdin to APP_PRIVATE_JWK ONLY if neither APP_PRIVATE_JWK nor TOT_APP_PRIVATE_KEY_JWK exists"
+  echo "[dry-run] Would generate ES256 JWK and pipe via stdin to APP_PRIVATE_JWK ONLY if APP_PRIVATE_JWK does not exist"
   echo "[dry-run] Would verify GET /health (ok=true, jwksReady=true) and GET /.well-known/jwks.json (keys>=1)"
   exit 0
 fi
@@ -248,7 +248,7 @@ for (const item of list) {
   }
   names.add(item.name.trim());
 }
-process.stdout.write(names.has("APP_PRIVATE_JWK") || names.has("TOT_APP_PRIVATE_KEY_JWK") ? "yes" : "no");
+process.stdout.write(names.has("APP_PRIVATE_JWK") ? "yes" : "no");
 ' "$SECRET_JSON")" || {
   echo "Refusing to generate signing key: failed to parse or validate wrangler secret list JSON." >&2
   exit 1

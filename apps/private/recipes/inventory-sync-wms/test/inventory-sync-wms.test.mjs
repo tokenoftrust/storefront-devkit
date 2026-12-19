@@ -28,7 +28,7 @@ test('inventory-sync-wms manifests declare least-privilege inventory-only vs wit
 
   const pin = JSON.parse(readFileSync(new URL('../PIN.json', import.meta.url), 'utf8'));
   assert.equal(pin.contractVersion, '1.8.1');
-  assert.equal(pin.kitVersion, '1.4.0');
+  assert.equal(pin.kitVersion, '1.5.0');
 });
 
 test('LOCATION_FULFILLABLE_CONFIRM_TENANT fails closed at connector startup and quarantine bins sum before clamping at 0', () => {
