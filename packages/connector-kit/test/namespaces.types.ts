@@ -143,3 +143,20 @@ await computeHostedReleaseDigests(123);
 const wrongScope: 'server-authoritative' = cdVerdict.scope;
 void canonicalStr; void digestStr; void relPath; void artifactCheck; void destructiveTags;
 void cdScope; void extList; void forbiddenList; void invalidWorkersDev; void wrongScope;
+
+import {
+  CONTRACT_ORDER_FIXTURES,
+  contractOrder,
+  contractOrderLineItem,
+  createFakeStorefront,
+  fulfillmentAssignment,
+} from '../src/index.js';
+
+const canonicalLine = contractOrderLineItem({ sku: 'SKU-A', quantity: 2, unitPrice: 15 });
+// @ts-expect-error — ContractOrder line items never carry lineId
+const badLine = contractOrderLineItem({ sku: 'SKU-A', quantity: 1, lineId: 'l1' });
+const canonicalOrder = contractOrder({ total: 49, shippingLabel: 'Standard Ground' });
+const discOrder = CONTRACT_ORDER_FIXTURES.discounted();
+const asgFixture = fulfillmentAssignment({ orderId: canonicalOrder.id });
+const fakeSf = createFakeStorefront({ assignments: [asgFixture] });
+void canonicalLine; void badLine; void canonicalOrder; void discOrder; void asgFixture; void fakeSf;

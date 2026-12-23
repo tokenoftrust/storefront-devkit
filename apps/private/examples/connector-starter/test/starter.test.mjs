@@ -11,7 +11,7 @@ import { createMockStorefront, createTot } from '../core/tot.mjs';
 import { log } from '../core/log.mjs';
 import { createFileStateStore, createMemoryStateStore, seenEventsFrom } from '../core/state.mjs';
 import { startWebhookServer } from '../core/server.mjs';
-import { StaticSigningKeys, WebhookReceiver } from '../vendor/connector-kit/index.js';
+import { StaticSigningKeys, WebhookReceiver, createFakeStorefront, fulfillmentAssignment as assignment } from '../vendor/connector-kit/index.js';
 import { startMockLabelProvider } from '../apps/label-station/mock-label-provider.mjs';
 import { createLabelStation, pickCarrier, providerClient as labelProviderClient, stationCarriers } from '../apps/label-station/connector.mjs';
 import { startMockDropshipPlatform } from '../apps/dropship/mock-dropship-platform.mjs';
@@ -20,7 +20,6 @@ import { startMockWms } from '../apps/inventory-sync/mock-wms.mjs';
 import { createInventorySync, providerClient as wmsProviderClient } from '../apps/inventory-sync/connector.mjs';
 import { cliArgs, parseTotJson } from '../scripts/test-order.mjs';
 import { candidateArgs } from '../scripts/stage-candidate.mjs';
-import { assignment, createFakeStorefront } from './fake-storefront.mjs';
 
 const quiet = () => {};
 const tmpState = (t) => {
