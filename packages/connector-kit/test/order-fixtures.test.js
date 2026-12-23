@@ -6,7 +6,7 @@ import {
   contractOrderLineItem,
   createFakeStorefront,
   fulfillmentAssignment,
-} from '../src/index.js';
+} from '../src/order-fixtures.js';
 
 test('contractOrderLineItem matches orderMapper wire shape and refuses lineId fail-closed', () => {
   const line = contractOrderLineItem({ sku: 'SKU-X', quantity: 3, unitPrice: 12.5 });

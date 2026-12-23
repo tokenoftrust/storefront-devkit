@@ -13,6 +13,10 @@
     "./hosted-cd/node": {
       "types": "./src/hosted-cd/node.d.ts",
       "default": "./src/hosted-cd/node.js"
+    },
+    "./order-fixtures": {
+      "types": "./src/order-fixtures.d.ts",
+      "default": "./src/order-fixtures.js"
     }
   },
   "engines": { "node": ">=20" },

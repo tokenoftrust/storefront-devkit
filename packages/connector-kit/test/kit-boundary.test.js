@@ -26,6 +26,10 @@ const NODE_ONLY_ENTRYPOINTS = new Map([
   ['hosted-cd/node.js', new Set(['node:fs', 'node:path'])],
 ]);
 
+// Test-only subpath entrypoints must never be imported or re-exported by runtime
+// modules (such as src/index.js) so Worker bundles stay free of test doubles.
+const TEST_ONLY_ENTRYPOINTS = new Set(['order-fixtures.js']);
+
 test('kit source imports only its own modules (no node: built-ins outside explicit node entrypoints, no packages, no dynamic code)', () => {
   const srcRoot = resolve(join(KIT, 'src'));
   for (const file of files(srcRoot)) {
@@ -40,6 +44,7 @@ test('kit source imports only its own modules (no node: built-ins outside explic
       assert.ok(target.startsWith(srcRoot + sep), `${relative(KIT, file)} import escapes src/: ${s}`);
       const targetRel = relative(srcRoot, target).split(sep).join('/');
       assert.ok(!NODE_ONLY_ENTRYPOINTS.has(targetRel), `${relative(KIT, file)} must not import Node-only entrypoint ${targetRel}`);
+      assert.ok(!TEST_ONLY_ENTRYPOINTS.has(targetRel), `${relative(KIT, file)} must not import test-only entrypoint ${targetRel}`);
     }
     const code = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
     assert.doesNotMatch(code, /\bBuffer\b|\bprocess\./, `${relative(KIT, file)} uses a Node-only global`);

@@ -79,13 +79,3 @@ export {
   validateInfraDescriptor,
   evaluateLocalCdReleaseDiff,
 } from './hosted-cd/index.js';
-
-export {
-  DEFAULT_TEST_CARRIERS,
-  DEFAULT_TEST_RECIPIENT,
-  contractOrderLineItem,
-  contractOrder,
-  CONTRACT_ORDER_FIXTURES,
-  fulfillmentAssignment,
-  createFakeStorefront,
-} from './order-fixtures.js';

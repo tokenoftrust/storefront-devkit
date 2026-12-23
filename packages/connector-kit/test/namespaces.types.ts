@@ -150,7 +150,7 @@ import {
   contractOrderLineItem,
   createFakeStorefront,
   fulfillmentAssignment,
-} from '../src/index.js';
+} from '../src/order-fixtures.js';
 
 const canonicalLine = contractOrderLineItem({ sku: 'SKU-A', quantity: 2, unitPrice: 15 });
 // @ts-expect-error — ContractOrder line items never carry lineId
