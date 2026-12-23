@@ -260,3 +260,35 @@ test('pinParityProblems catches stale PIN.json kitVersion and mismatched KIT_VER
   assert.equal(verErrs.length, 1);
   assert.match(verErrs[0], /KIT_VERSION.*1\.3\.9.*1\.4\.0/);
 });
+
+test('--to --pin writes PIN.json with src commit + sha256s, upgrades cleanly, and --pin --check catches drift', () => {
+  const script = join(ROOT, 'packages/connector-kit/scripts/vendor.mjs');
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  const copy = join(mkdtempSync(join(tmpdir(), 'kit-pin-to-')), 'vendor', 'connector-kit');
+
+  const first = run('--to', copy, '--pin');
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(run('--to', copy, '--pin', '--check').status, 0);
+
+  const pin = JSON.parse(readFileSync(join(copy, 'PIN.json'), 'utf8'));
+  assert.equal(pin.source, 'tokenoftrust/storefront-devkit');
+  assert.equal(pin.path, 'packages/connector-kit/src');
+  assert.match(pin.commit, /^[0-9a-f]{40}$/);
+  assert.deepEqual(Object.keys(pin.files), relativeFiles(SRC));
+
+  // Re-vendoring over an existing PIN.json succeeds without --adopt
+  assert.equal(run('--to', copy, '--pin').status, 0);
+
+  // Tampering with PIN.json commit fails --pin --check
+  writeFileSync(join(copy, 'PIN.json'), JSON.stringify({ ...pin, commit: '0'.repeat(40) }));
+  const skewed = run('--to', copy, '--pin', '--check');
+  assert.equal(skewed.status, 1);
+  assert.match(skewed.stderr, /mismatch PIN\.json: commit/);
+
+  // Tampering with a vendored file is refused without --adopt
+  writeFileSync(join(copy, 'PIN.json'), JSON.stringify(pin));
+  writeFileSync(join(copy, 'api.js'), 'local edit');
+  assert.equal(run('--to', copy, '--pin').status, 2);
+  assert.equal(run('--to', copy, '--pin', '--adopt').status, 0);
+  assert.equal(run('--to', copy, '--pin', '--check').status, 0);
+});

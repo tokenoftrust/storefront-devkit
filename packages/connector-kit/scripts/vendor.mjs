@@ -5,14 +5,17 @@
 //   node packages/connector-kit/scripts/vendor.mjs --check  exit 1 when a copy differs
 //   node packages/connector-kit/scripts/vendor.mjs --manifest            print version, per-file sha256 and a digest
 //   node packages/connector-kit/scripts/vendor.mjs --to <dir>            vendor into your own project
+//   node packages/connector-kit/scripts/vendor.mjs --to <dir> --pin      vendor + write PIN.json (commit, kitVersion, sha256s)
+//   node packages/connector-kit/scripts/vendor.mjs --to <dir> --pin --check  exit 1 if files or PIN.json differ
 //   node packages/connector-kit/scripts/vendor.mjs --to <dir> --adopt    also overwrite an old, manifest-less kit copy
 //   node packages/connector-kit/scripts/vendor.mjs --to <dir> --check    exit 1 when <dir> differs
 //   (npm run vendor / npm run vendor:check at the repo root wrap the first two)
 //
 // An app is any directory directly under apps/private/recipes or apps/private/examples
 // that has a package.json. Its copy lives at <app>/vendor/connector-kit/.
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -21,6 +24,7 @@ const KIT_SRC = join(ROOT, 'packages/connector-kit/src');
 const APP_PARENTS = ['apps/private/recipes', 'apps/private/examples'];
 export const VENDOR_DIR = 'vendor/connector-kit';
 export const MANIFEST_NAME = '.connector-kit-manifest.json';
+export const PIN_NAME = 'PIN.json';
 
 export function vendorTargets(root = ROOT) {
   return APP_PARENTS.flatMap((parent) => {
@@ -142,7 +146,7 @@ function canonical(path) {
  * outside the kit's own tree.
  * An empty, missing or existing kit-only copy (older versions of the same files) is accepted.
  */
-export function assertVendorTarget(target, srcDir = KIT_SRC, { adopt = false } = {}) {
+export function assertVendorTarget(target, srcDir = KIT_SRC, { adopt = false, pin = false } = {}) {
   const src = canonical(srcDir);
   const dest = canonical(target);
   if (dest === src || src.startsWith(dest + sep) || dest.startsWith(src + sep)) {
@@ -155,31 +159,33 @@ export function assertVendorTarget(target, srcDir = KIT_SRC, { adopt = false } =
   const knownFiles = new Set(srcWalk.files);
   const knownDirs = new Set(srcWalk.dirs);
 
-  const manifestPath = join(dest, MANIFEST_NAME);
-  if (existsSync(manifestPath) && !lstatSync(manifestPath).isFile()) {
-    throw new Error(`refusing to vendor into ${target}: ${MANIFEST_NAME} is not a regular file`);
+  const metaName = pin ? PIN_NAME : MANIFEST_NAME;
+  const metaPath = join(dest, metaName);
+  if (existsSync(metaPath) && !lstatSync(metaPath).isFile()) {
+    throw new Error(`refusing to vendor into ${target}: ${metaName} is not a regular file`);
   }
 
   const destWalk = walkEntries(dest);
   if (destWalk.symlinks.length > 0) {
     throw new Error(`refusing to replace ${target}: it holds ${destWalk.symlinks.slice(0, 3).join(', ')}, which is not part of connector-kit; pass an empty or kit-only directory`);
   }
+  const prior = pin ? readPinFiles(dest) : readManifest(dest);
   const strangerDirs = destWalk.dirs.filter((d) => !knownDirs.has(d));
-  const destFiles = destWalk.files.filter((f) => f !== MANIFEST_NAME);
-  const strangerFiles = destFiles.filter((f) => !knownFiles.has(f));
+  const destFiles = destWalk.files.filter((f) => f !== metaName && (!pin || f !== MANIFEST_NAME));
+  const strangerFiles = destFiles.filter((f) => !knownFiles.has(f) && !(pin && Object.hasOwn(prior, f)));
   const strangers = [...strangerDirs, ...strangerFiles];
   if (strangers.length > 0) {
     throw new Error(`refusing to replace ${target}: it holds ${strangers.slice(0, 3).join(', ')}, which is not part of connector-kit; pass an empty or kit-only directory`);
   }
 
-  const prior = readManifest(dest);
   const unowned = destFiles.filter((rel) => {
     const have = sha256(readFileSync(join(dest, rel)));
     const priorHash = Object.hasOwn(prior, rel) ? prior[rel] : undefined;
+    if (!knownFiles.has(rel)) return priorHash !== have;
     return have !== sha256(readFileSync(join(srcDir, rel))) && priorHash !== have;
   });
   if (unowned.length > 0 && !adopt) {
-    throw new Error(`refusing to overwrite ${target}: ${unowned.slice(0, 3).join(', ')} is not provably a connector-kit file (no matching manifest entry); move it away, or pass --adopt if this directory is an old kit copy`);
+    throw new Error(`refusing to overwrite ${target}: ${unowned.slice(0, 3).join(', ')} is not provably a connector-kit file (no matching ${pin ? 'PIN.json' : 'manifest'} entry); move it away, or pass --adopt if this directory is an old kit copy`);
   }
 }
 
@@ -194,16 +200,91 @@ function readManifest(dir) {
   }
 }
 
+function readPinFiles(dir) {
+  try {
+    const files = JSON.parse(readFileSync(join(dir, PIN_NAME), 'utf8')).files;
+    return files && typeof files === 'object' && !Array.isArray(files) ? files : Object.create(null);
+  } catch {
+    return Object.create(null);
+  }
+}
+
+export function resolvePinCommit(root = ROOT, srcDir = KIT_SRC) {
+  const relSrc = relative(root, srcDir);
+  const dirty = execFileSync('git', ['-C', root, 'status', '--porcelain', '--', relSrc], { encoding: 'utf8' }).trim();
+  if (dirty) {
+    throw new Error(`refusing to write ${PIN_NAME}: ${relSrc} has uncommitted changes`);
+  }
+  return execFileSync('git', ['-C', root, 'log', '-n', '1', '--format=%H', '--', relSrc], { encoding: 'utf8' }).trim();
+}
+
+export function diffPinnedCopy(copyDir, srcDir = KIT_SRC, { commit = null } = {}) {
+  const srcWalk = walkEntries(srcDir);
+  if (srcWalk.symlinks.length > 0) return srcWalk.symlinks.map((s) => `symlink ${s}`);
+  const copyWalk = walkEntries(copyDir);
+  const want = srcWalk.files;
+  const have = copyWalk.files.filter((f) => f !== PIN_NAME);
+  const problems = [];
+  for (const s of copyWalk.symlinks) problems.push(`symlink ${s}`);
+  for (const f of want) {
+    if (!have.includes(f)) problems.push(`missing ${f}`);
+    else if (!readFileSync(join(srcDir, f)).equals(readFileSync(join(copyDir, f)))) problems.push(`differs ${f}`);
+  }
+  for (const f of have) if (!want.includes(f)) problems.push(`extra ${f}`);
+
+  const pinPath = join(copyDir, PIN_NAME);
+  let pin;
+  try {
+    if (!lstatSync(pinPath).isFile()) return [...problems, `invalid ${PIN_NAME}: not a regular file`];
+    pin = JSON.parse(readFileSync(pinPath, 'utf8'));
+  } catch {
+    return [...problems, `invalid ${PIN_NAME}: missing or unreadable JSON`];
+  }
+  const { version } = JSON.parse(readFileSync(join(srcDir, '..', 'package.json'), 'utf8'));
+  if (pin.kitVersion !== version) problems.push(`mismatch ${PIN_NAME}: kitVersion ${pin.kitVersion} !== ${version}`);
+  if (commit && pin.commit !== commit) problems.push(`mismatch ${PIN_NAME}: commit ${pin.commit} !== ${commit}`);
+  const expected = Object.fromEntries(want.map((f) => [f, sha256(readFileSync(join(srcDir, f)))]));
+  if (JSON.stringify(Object.entries(pin.files ?? {}).sort()) !== JSON.stringify(Object.entries(expected).sort())) {
+    problems.push(`mismatch ${PIN_NAME}: file hashes differ from kit`);
+  }
+  return problems;
+}
+
 /**
  * Write the kit into a directory that is empty, missing or a provable kit copy, then record each
- * file's sha256 in the manifest so a later upgrade can prove ownership. Deletes nothing.
+ * file's sha256 in the manifest (or PIN.json when `pin: true`) so a later upgrade can prove ownership.
  */
 export function vendorTo(dir, srcDir = KIT_SRC, options = {}) {
   const target = canonical(dir);
   assertVendorTarget(target, srcDir, options);
+  const priorPinFiles = options.pin ? readPinFiles(target) : Object.create(null);
+  const commit = options.pin ? (options.commit ?? resolvePinCommit(options.root ?? ROOT, srcDir)) : null;
   mkdirSync(target, { recursive: true });
   cpSync(srcDir, target, { recursive: true, force: true });
-  const files = Object.fromEntries(listFiles(srcDir).map((f) => [f, sha256(readFileSync(join(srcDir, f)))]));
+  const currentFiles = listFiles(srcDir);
+  const currentSet = new Set(currentFiles);
+  const files = Object.fromEntries(currentFiles.map((f) => [f, sha256(readFileSync(join(srcDir, f)))]));
+  if (options.pin) {
+    // Remove only retired kit files proven owned by the prior PIN.json.
+    for (const rel of Object.keys(priorPinFiles)) {
+      if (!currentSet.has(rel) && existsSync(join(target, rel))) unlinkSync(join(target, rel));
+    }
+    if (existsSync(join(target, MANIFEST_NAME)) && lstatSync(join(target, MANIFEST_NAME)).isFile()) {
+      unlinkSync(join(target, MANIFEST_NAME));
+    }
+    const { version } = JSON.parse(readFileSync(join(srcDir, '..', 'package.json'), 'utf8'));
+    const pinBody = {
+      source: 'tokenoftrust/storefront-devkit',
+      path: 'packages/connector-kit/src',
+      commit,
+      kitVersion: version,
+      files,
+    };
+    const staging = join(target, `${PIN_NAME}.tmp-${process.pid}`);
+    writeFileSync(staging, `${JSON.stringify(pinBody, null, 2)}\n`, { flag: 'wx' });
+    renameSync(staging, join(target, PIN_NAME));
+    return target;
+  }
   // write beside, then rename over: rename replaces the directory entry itself and never follows a link
   const staging = join(target, `${MANIFEST_NAME}.tmp-${process.pid}`);
   writeFileSync(staging, `${JSON.stringify({ kit: 'storefront-connector-kit', files }, null, 2)}\n`, { flag: 'wx' });
@@ -278,11 +359,13 @@ function parseCliArgs(args) {
   let check = false;
   let manifest = false;
   let adopt = false;
+  let pin = false;
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === '--check') check = true;
     else if (arg === '--manifest') manifest = true;
     else if (arg === '--adopt') adopt = true;
+    else if (arg === '--pin') pin = true;
     else if (arg === '--to') {
       const next = args[i + 1];
       if (!next || next.startsWith('--')) throw new Error('--to needs a directory');
@@ -292,7 +375,7 @@ function parseCliArgs(args) {
       throw new Error(`unknown argument: ${arg}`);
     }
   }
-  return { to, check, manifest, adopt };
+  return { to, check, manifest, adopt, pin };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -305,6 +388,16 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
   if (opts.manifest) {
     console.log(JSON.stringify(kitManifest(), null, 2));
+  } else if (opts.to && opts.check && opts.pin) {
+    let commit = null;
+    try { commit = resolvePinCommit(); } catch (err) { console.error(err.message); process.exit(2); }
+    const problems = diffPinnedCopy(resolve(opts.to), KIT_SRC, { commit });
+    if (problems.length > 0) {
+      console.error(`${opts.to} differs from pinned connector-kit (${commit.slice(0, 12)}):\n${problems.map((p) => `  ${p}`).join('\n')}`);
+      console.error(`run: node packages/connector-kit/scripts/vendor.mjs --to ${opts.to} --pin`);
+      process.exit(1);
+    }
+    console.log(`${opts.to} matches pinned connector-kit ${kitManifest().version} (${commit.slice(0, 12)})`);
   } else if (opts.to && opts.check) {
     const problems = diffCopy(resolve(opts.to));
     if (problems.length > 0) {
@@ -315,7 +408,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.log(`${opts.to} matches connector-kit ${kitManifest().version}`);
   } else if (opts.to) {
     try {
-      console.log(`vendored connector-kit ${kitManifest().version} into ${vendorTo(opts.to, KIT_SRC, { adopt: opts.adopt })}`);
+      console.log(`vendored connector-kit ${kitManifest().version} into ${vendorTo(opts.to, KIT_SRC, { adopt: opts.adopt, pin: opts.pin })}`);
     } catch (err) {
       console.error(err.message);
       process.exit(2);
