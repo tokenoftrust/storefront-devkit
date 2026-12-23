@@ -5,6 +5,7 @@
 
 const OPT_OUT_CHANNELS = new Set(['email', 'sms', 'all']);
 const OPT_OUT_REASONS = new Set(['unsubscribe', 'hard_bounce', 'spam_complaint', 'carrier_stop']);
+const RFC3339_RE = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:([0-5]\d|60)(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/i;
 const TRACKING_NUMBER_RE = /^[A-Z0-9]{6,40}$/;
 
 export const DEFAULT_TEST_CARRIERS = Object.freeze([
@@ -189,6 +190,7 @@ export function createFakeStorefront({
   assignments = [],
   orders = new Map(),
   contacts = {},
+  products = [],
   carriers = DEFAULT_TEST_CARRIERS,
   recipient = DEFAULT_TEST_RECIPIENT,
   catalogSkus = null,
@@ -206,11 +208,13 @@ export function createFakeStorefront({
   const events = [];
   const optOuts = [];
   const replays = new Map();
+  const optOutReplays = new Map();
   const balances = new Map();
   const shipped = new Map();
   const orderMap = orders instanceof Map ? orders : new Map(Object.entries(orders));
   const contactMap = contacts instanceof Map ? contacts : new Map(Object.entries(contacts));
-  const state = { assignments, orders: orderMap, contacts: contactMap, writes, calls, events, optOuts, balances, failNext, ended };
+  const productMap = products instanceof Map ? products : new Map(products.map((p) => [p.handle, p]));
+  const state = { assignments, orders: orderMap, contacts: contactMap, products: productMap, writes, calls, events, optOuts, balances, failNext, ended };
 
   const ok = (status, body) => ({ ok: true, status, body, requestId: `req_fake_${writes.length}` });
   const refuse = (status, body) => ({ ok: false, status, body, requestId: `req_fake_${writes.length}` });
@@ -262,10 +266,31 @@ export function createFakeStorefront({
       return ok(200, { assignments: state.assignments });
     }
 
+    if (method === 'GET' && path.includes('shipment-evidence')) {
+      return refuse(405, { code: 'method_not_allowed' });
+    }
+
+    if (method === 'GET' && path === '/catalog/products') {
+      const limit = Number(query?.limit ?? 24);
+      if (!(limit >= 1 && limit <= 100)) return refuse(400, { code: 'malformed' });
+      const all = [...productMap.values()].sort((a, b) => (a.handle < b.handle ? -1 : 1));
+      const rest = all.filter((p) => !query?.cursor || p.handle > query.cursor);
+      const page = rest.slice(0, limit);
+      return ok(200, { products: page, page: 1, pageSize: limit, total: all.length, nextCursor: rest.length > limit ? page.at(-1).handle : null });
+    }
+    const productMatch = /^\/catalog\/products\/([^/]+)$/.exec(path);
+    if (method === 'GET' && productMatch) {
+      const product = productMap.get(decodeURIComponent(productMatch[1]));
+      return product ? ok(200, product) : refuse(404, { code: 'not_found' });
+    }
+
     const orderPath = /^\/orders\/([^/]+)$/.exec(path);
     if (method === 'GET' && orderPath) {
       const orderId = decodeURIComponent(orderPath[1]);
-      if (orderMap.has(orderId)) return ok(200, orderMap.get(orderId));
+      if (orderMap.has(orderId)) {
+        const stored = orderMap.get(orderId);
+        return ok(200, stored && typeof stored === 'object' && !Object.hasOwn(stored, 'id') ? { id: orderId, ...stored } : stored);
+      }
       const matched = state.assignments.find((a) => a.orderId === orderId);
       if (!matched) return refuse(404, { code: 'not_found' });
       const lineItems = (matched.lines ?? matched.lineItems ?? []).map(({ sku, quantity }) => contractOrderLineItem({ sku, quantity }));
@@ -396,12 +421,35 @@ export function createFakeStorefront({
     const optOutMatch = /^\/customers\/([^/]+)\/marketing-opt-out$/.exec(path);
     if (method === 'POST' && optOutMatch) {
       const hash = decodeURIComponent(optOutMatch[1]);
-      if (!OPT_OUT_CHANNELS.has(body?.channel) || !OPT_OUT_REASONS.has(body?.reason)) {
+      if (typeof idempotencyKey !== 'string' || idempotencyKey.length < 8 || idempotencyKey.length > 128) {
         return refuse(400, { code: 'malformed' });
       }
-      optOuts.push({ customerHash: hash, ...body });
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return refuse(400, { code: 'malformed' });
+      }
+      const keys = Object.keys(body).sort().join(',');
+      if (keys !== 'channel,occurredAt,reason') {
+        return refuse(400, { code: 'malformed' });
+      }
+      if (!OPT_OUT_CHANNELS.has(body.channel) || !OPT_OUT_REASONS.has(body.reason) || !RFC3339_RE.test(body.occurredAt)) {
+        return refuse(400, { code: 'malformed' });
+      }
+      const canonical = JSON.stringify({ hash, body });
+      if (optOutReplays.has(idempotencyKey)) {
+        const prior = optOutReplays.get(idempotencyKey);
+        if (prior.canonical !== canonical) return refuse(409, { code: 'idempotency_conflict' });
+        return prior.response;
+      }
+      optOuts.push({ customerHash: hash, body, idempotencyKey });
       writes.push({ kind: 'marketing-opt-out', path, body, idempotencyKey });
-      return remember(ok(200, { customerHash: hash, recorded: true }));
+      const response = ok(200, {
+        customerHash: hash,
+        emailConsent: 'unsubscribed',
+        smsConsent: 'none',
+        updatedAt: body.occurredAt,
+      });
+      optOutReplays.set(idempotencyKey, { canonical, response });
+      return response;
     }
 
     return refuse(404, { code: 'not_found' });

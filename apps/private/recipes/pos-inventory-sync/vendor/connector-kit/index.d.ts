@@ -1619,6 +1619,7 @@ export interface FakeStorefrontOptions {
   assignments?: Array<Record<string, unknown>>;
   orders?: Map<string, Record<string, unknown>> | Record<string, Record<string, unknown>>;
   contacts?: Map<string, Record<string, unknown>> | Record<string, Record<string, unknown>>;
+  products?: Map<string, Record<string, unknown>> | Array<Record<string, unknown>>;
   carriers?: ReadonlyArray<{
     code: string;
     name: string;
@@ -1651,6 +1652,7 @@ export interface FakeStorefrontDouble {
   assignments: Array<Record<string, unknown>>;
   orders: Map<string, Record<string, unknown>>;
   contacts: Map<string, Record<string, unknown>>;
+  products: Map<string, Record<string, unknown>>;
   writes: Array<Record<string, unknown>>;
   calls: Array<Record<string, unknown>>;
   events: string[];
