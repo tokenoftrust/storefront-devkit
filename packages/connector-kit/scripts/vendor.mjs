@@ -209,6 +209,14 @@ function readPinFiles(dir) {
   }
 }
 
+function readContractApiVersion(root = ROOT) {
+  const openapiPath = join(root, 'apps/private/contract/openapi.yaml');
+  if (!existsSync(openapiPath)) return null;
+  const raw = readFileSync(openapiPath, 'utf8');
+  const match = /x-tot-api-versioning:[\s\S]*?\n\s*currentStable:\s*['"]?(\d{4}-\d{2}-\d{2})['"]?/m.exec(raw);
+  return match ? match[1] : null;
+}
+
 export function resolvePinCommit(root = ROOT, srcDir = KIT_SRC) {
   const relSrc = relative(root, srcDir);
   const dirty = execFileSync('git', ['-C', root, 'status', '--porcelain', '--', relSrc], { encoding: 'utf8' }).trim();
@@ -273,11 +281,13 @@ export function vendorTo(dir, srcDir = KIT_SRC, options = {}) {
       unlinkSync(join(target, MANIFEST_NAME));
     }
     const { version } = JSON.parse(readFileSync(join(srcDir, '..', 'package.json'), 'utf8'));
+    const apiVersion = options.apiVersion ?? readContractApiVersion(options.root ?? ROOT);
     const pinBody = {
       source: 'tokenoftrust/storefront-devkit',
       path: 'packages/connector-kit/src',
       commit,
       kitVersion: version,
+      ...(apiVersion ? { apiVersion } : {}),
       files,
     };
     const staging = join(target, `${PIN_NAME}.tmp-${process.pid}`);
