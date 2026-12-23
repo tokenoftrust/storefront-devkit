@@ -1635,6 +1635,7 @@ export interface FakeStorefrontOptions {
   strictTrackingNumber?: boolean;
   trackingUrlAllowed?: ((carrier: string, url: string) => boolean) | null;
   enforceAdultSignature?: boolean;
+  recordRefusedSeparately?: boolean;
   extraRoutes?: ((
     req: { method: string; path: string; body?: unknown; idempotencyKey?: string; query?: Record<string, unknown> },
     ctx: Record<string, unknown>,

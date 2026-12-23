@@ -198,6 +198,7 @@ export function createFakeStorefront({
   strictTrackingNumber = false,
   trackingUrlAllowed = null,
   enforceAdultSignature = false,
+  recordRefusedSeparately = false,
   extraRoutes = null,
 } = {}) {
   const writes = [];
@@ -303,24 +304,25 @@ export function createFakeStorefront({
       const assignmentId = decodeURIComponent(sh[1]);
       if (ended.has(assignmentId)) return refuse(409, { code: 'assignment-ended' });
       if (sh[2] === 'shipments') {
+        const refusedKind = recordRefusedSeparately ? 'shipments-refused' : 'shipments';
         if (strictTrackingNumber && !TRACKING_NUMBER_RE.test(body.trackingNumber ?? '')) {
           return refuse(400, { code: 'malformed' });
         }
         if (typeof trackingUrlAllowed === 'function' && body.trackingUrl !== undefined && !trackingUrlAllowed(body.carrier, body.trackingUrl)) {
-          writes.push({ kind: 'shipments-refused', path, body, idempotencyKey });
+          writes.push({ kind: refusedKind, path, body, idempotencyKey });
           return refuse(400, { code: 'malformed', field: 'trackingUrl' });
         }
         const matched = state.assignments.find((a) => a.assignmentId === assignmentId);
         if (matched && Array.isArray(matched.allowedCarriers) && !matched.allowedCarriers.includes(body.carrier)) {
-          writes.push({ kind: 'shipments-refused', path, body, idempotencyKey });
+          writes.push({ kind: refusedKind, path, body, idempotencyKey });
           return refuse(409, { code: 'carrier-prohibited' });
         }
         if (enforceAdultSignature && matched?.adultSignatureRequired && body.adultSignature !== 'accepted') {
-          writes.push({ kind: 'shipments-refused', path, body, idempotencyKey });
+          writes.push({ kind: refusedKind, path, body, idempotencyKey });
           return refuse(409, { code: 'adult-signature' });
         }
         if (!matched && body.carrier === 'USPS') {
-          writes.push({ kind: sh[2], path, body, idempotencyKey });
+          writes.push({ kind: refusedKind, path, body, idempotencyKey });
           return refuse(409, { code: 'carrier-prohibited' });
         }
       }
