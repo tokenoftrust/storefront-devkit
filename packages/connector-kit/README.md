@@ -26,6 +26,22 @@ published to a registry.
 
 Recipes and the app scaffold vendor the kit the same way.
 
+## API & connector versioning (`X-Tot-Api-Version`, `PIN.json`, and test doubles)
+
+Connectors version along **two independent axes** so a stable production connector is never forced to upgrade in lockstep with a newer connector:
+
+1. **Dated Storefront API release (`apiVersion`, "last tested against"):** Pass `apiVersion: 'YYYY-MM-DD'` (for example `'2026-12-01'`) to `new ApiClient({ origin, auth, apiVersion, onDeprecation })`. Every outbound call sends `X-Tot-Api-Version: <apiVersion>` by default, pinning the connector to the exact Storefront API release it was tested against. When Storefront deprecates a release, responses include RFC 9745 `Deprecation` and RFC 8594 `Sunset` headers (delivered to `onDeprecation`); retired releases fail closed with `400 unsupported_api_version`.
+2. **Vendored SDK pin (`PIN.json` honesty):** Use the official vendoring CLI to stamp `PIN.json` with the commit SHA (keyed to the latest commit touching `packages/connector-kit/src`), `kitVersion`, `apiVersion` (when declared in `openapi.yaml`), and per-file SHA-256 digests:
+
+```bash
+node packages/connector-kit/scripts/vendor.mjs --to ../my-connector/vendor/connector-kit --pin
+node packages/connector-kit/scripts/vendor.mjs --to ../my-connector/vendor/connector-kit --pin --check
+```
+
+Different connectors may intentionally sit on different supported `kitVersion` / `apiVersion` lines (for example `1.5.0 / 2026-12-01` in production alongside `2.0.0 / 2027-03-01` in development). **Two connectors declaring the same `kitVersion` must always hold identical commits and file hashes** — never ship two different byte trees under the same `kitVersion`.
+
+3. **Isolated test doubles (`order-fixtures.js`):** Canonical wire-shape order fixtures (`contractOrder`, `contractOrderLineItem` refusing `lineId` fail-closed, `CONTRACT_ORDER_FIXTURES`, `fulfillmentAssignment`, and `createFakeStorefront`) live at the dedicated subpath `vendor/connector-kit/order-fixtures.js`. They are **never** re-exported from runtime `index.js` (enforced by `kit-boundary.test.js`), keeping production Worker bundles free of test doubles and synthetic fixtures.
+
 ## Typed API namespaces
 
 `ApiClient` exposes `commerce`, `catalog`, `apps`, `exports`, and `attribution` namespaces.

@@ -122,7 +122,7 @@ test('inventory-only manifest and PIN.json match v1.8.1 Day-1 mode without order
 
   const pin = JSON.parse(readFileSync(new URL('../PIN.json', import.meta.url), 'utf8'));
   assert.equal(pin.contractVersion, '1.8.1');
-  assert.equal(pin.kitVersion, '1.5.0');
+  assert.equal(pin.kitVersion, '1.6.0');
 });
 
 test('DUOPLANE_MIN_STOCK_THRESHOLD clamping, fail-closed validation, fulfillable location kind, and single-location vs per-vendor aggregation', () => {

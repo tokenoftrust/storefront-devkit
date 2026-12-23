@@ -74,7 +74,7 @@ test('edge entrypoint transitive static import graph has zero node:* imports and
     }
   }
 
-  assert.equal(KIT_VERSION, '1.5.0');
+  assert.equal(KIT_VERSION, '1.6.0');
   assert.ok(visited.has(join(SRC_ROOT, 'hosted-cd/index.js')), 'src/index.js must reach hosted-cd/index.js');
   assert.deepEqual(nodeSpecifiers, []);
   assert.deepEqual(reachedNodeEntry, []);

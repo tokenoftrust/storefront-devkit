@@ -139,7 +139,7 @@ test('signed resumeUrl validation enforces exact v1.<checkoutId>.<exp>.<64-hex-m
   assert.ok(manifest.webhooks.topics.includes('order.paid'));
   const pin = JSON.parse(readFileSync(new URL('../PIN.json', import.meta.url), 'utf8'));
   assert.equal(pin.contractVersion, '1.8.1');
-  assert.equal(pin.kitVersion, '1.5.0');
+  assert.equal(pin.kitVersion, '1.6.0');
 });
 
 test('blind-index startup guard and email-resolved recordOptOut map provider events without storing plaintext email', async () => {

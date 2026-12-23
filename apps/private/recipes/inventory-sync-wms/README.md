@@ -2,7 +2,7 @@
 
 **Target systems:** Multi-location warehouse management systems (WMS, e.g., SkuVault), ERP stock masters, and custom multi-warehouse inventory connectors.
 
-**Contract pin:** `private-apps@1.8.1` (`connector-kit` `1.5.0`; see [`PIN.json`](./PIN.json)).
+**Contract pin:** `private-apps@1.8.1` (`connector-kit` `1.6.0`; see [`PIN.json`](./PIN.json)).
 
 **Manifests & Scopes:**
 - **Default inventory-only manifest ([`tot-app.json`](./tot-app.json)):** `catalog:read`, `inventory:read`, `inventory:write`, `reports:read` — webhooks `inventory.changed`, `catalog.product.updated` (no order access).

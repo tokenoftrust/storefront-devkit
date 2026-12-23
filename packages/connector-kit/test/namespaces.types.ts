@@ -159,4 +159,16 @@ const canonicalOrder = contractOrder({ total: 49, shippingLabel: 'Standard Groun
 const discOrder = CONTRACT_ORDER_FIXTURES.discounted();
 const asgFixture = fulfillmentAssignment({ orderId: canonicalOrder.id });
 const fakeSf = createFakeStorefront({ assignments: [asgFixture] });
-void canonicalLine; void badLine; void canonicalOrder; void discOrder; void asgFixture; void fakeSf;
+const versionedApi = new ApiClient({
+  origin: 'https://store.example.com',
+  auth: { async getAccessToken() { return 'token'; } },
+  apiVersion: '2026-12-01',
+  onDeprecation(info) {
+    const _v: string | undefined = info.apiVersion;
+    const _s: string | undefined = info.sunset;
+    const _p: string = info.path;
+    void _v; void _s; void _p;
+  },
+});
+const pinnedApiVersion: string | undefined = versionedApi.apiVersion;
+void canonicalLine; void badLine; void canonicalOrder; void discOrder; void asgFixture; void fakeSf; void pinnedApiVersion;

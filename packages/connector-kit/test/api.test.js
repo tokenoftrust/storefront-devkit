@@ -349,3 +349,34 @@ test('deriveIdempotencyKey is stable for the same fact regardless of key order',
   assert.notEqual(a, c);
   assert.match(a, /^ev-[0-9a-f]{48}$/);
 });
+
+test('ApiClient pins X-Tot-Api-Version from apiVersion, refuses malformed versions, and surfaces Deprecation/Sunset', async () => {
+  const gw = gateway({
+    body: { ok: true },
+    headers: {
+      'x-tot-api-version': '2026-12-01',
+      'x-tot-api-supported-versions': '2026-12-01, 2027-03-01',
+      deprecation: '@1798761600',
+      sunset: 'Thu, 01 Jul 2027 00:00:00 GMT',
+    },
+  });
+  assert.throws(() => client(gw, { apiVersion: 'v1' }), /YYYY-MM-DD/);
+  assert.throws(() => client(gw, { apiVersion: '2026-12' }), /YYYY-MM-DD/);
+
+  const warnings = [];
+  const { api } = client(gw, { apiVersion: '2026-12-01', onDeprecation: (info) => warnings.push(info) });
+  assert.equal(api.apiVersion, '2026-12-01');
+  await api.get('/orders');
+  assert.equal(new Headers(gw.requests[0].headers).get('x-tot-api-version'), '2026-12-01');
+  assert.deepEqual(warnings, [{
+    apiVersion: '2026-12-01',
+    deprecation: '@1798761600',
+    sunset: 'Thu, 01 Jul 2027 00:00:00 GMT',
+    supportedVersions: '2026-12-01, 2027-03-01',
+    path: '/orders',
+  }]);
+
+  // Per-request header overrides constructor default
+  await api.get('/orders', { headers: { 'X-Tot-Api-Version': '2027-03-01' } });
+  assert.equal(new Headers(gw.requests[1].headers).get('x-tot-api-version'), '2027-03-01');
+});

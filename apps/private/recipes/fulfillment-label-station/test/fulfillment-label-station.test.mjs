@@ -39,7 +39,7 @@ test('fulfillment-label-station manifest requests least-privilege fulfillment, r
 
   const pin = JSON.parse(readFileSync(new URL('../PIN.json', import.meta.url), 'utf8'));
   assert.equal(pin.contractVersion, '1.8.1');
-  assert.equal(pin.kitVersion, '1.5.0');
+  assert.equal(pin.kitVersion, '1.6.0');
 });
 
 test('displayOrderNumber, line weightGrams, CARRIER_TRACKING_HOSTS sanitization, and truthful PACT adult-signature attestation', () => {

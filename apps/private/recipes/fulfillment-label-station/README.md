@@ -2,7 +2,7 @@
 
 **Target systems:** Shipping & label stations (e.g., Veeqo, ShipStation), multi-carrier rate/label desks, one-way OMS coexistence connectors, and regional/PACT Act fulfillment workflows.
 
-**Contract pin:** `private-apps@1.8.1` (`connector-kit` `1.5.0`; see [`PIN.json`](./PIN.json)).
+**Contract pin:** `private-apps@1.8.1` (`connector-kit` `1.6.0`; see [`PIN.json`](./PIN.json)).
 
 **Manifests & Scopes:**
 - **Bound label station ([`tot-app.json`](./tot-app.json)):** `orders:read-minimal`, `orders:read-recipient`, `orders:webhook`, `fulfillment:process`, `catalog:read`; webhooks `fulfillment.assignment.created`, `fulfillment.assignment.updated`, `fulfillment.label.voided`, `order.partially_fulfilled`, `order.fulfilled`, `order.cancelled`.

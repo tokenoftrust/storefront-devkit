@@ -16,6 +16,7 @@ const METHODS = new Set(['GET', 'HEAD', ...MUTATING]);
 const IDEMPOTENCY_KEY = /^[\x21-\x7e]{8,128}$/;
 const TRACEPARENT = /^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/;
 const SAFE_PATH = /^\/[A-Za-z0-9._~%!$&'()*+,;=:@/-]*$/;
+const DATED_API_VERSION = /^\d{4}-\d{2}-\d{2}$/;
 
 /** A random Idempotency-Key for one logical write. */
 export function newIdempotencyKey(prefix = 'ck') {
@@ -65,6 +66,8 @@ export class ApiClient {
    * @param {() => number} [options.random]
    * @param {() => number} [options.now] Milliseconds since the epoch.
    * @param {(info: { attempt: number, delayMs: number, error: ConnectorError }) => void} [options.onRetry] Observe retries (for logging).
+   * @param {string} [options.apiVersion] Last-tested dated Storefront API release (`YYYY-MM-DD`), sent as `X-Tot-Api-Version` by default.
+   * @param {(info: { apiVersion?: string, deprecation?: string, sunset?: string, supportedVersions?: string, path: string }) => void} [options.onDeprecation] Observe `Deprecation`/`Sunset` response headers.
    */
   constructor({
     origin,
@@ -72,14 +75,19 @@ export class ApiClient {
     stage,
     previewOrigin,
     auth,
+    apiVersion,
     retry,
     fetch: fetchImpl = (...args) => globalThis.fetch(...args),
     sleep = defaultSleep,
     random = Math.random,
     now = () => Date.now(),
     onRetry,
+    onDeprecation,
   }) {
     if (!auth || typeof auth.getAccessToken !== 'function') throw new TypeError('auth must provide getAccessToken()');
+    if (apiVersion !== undefined && (typeof apiVersion !== 'string' || !DATED_API_VERSION.test(apiVersion))) {
+      throw new TypeError('apiVersion must be a dated YYYY-MM-DD release (e.g. 2026-12-01)');
+    }
     const { bareOrigin, base } = resolveStoreBase(origin, tenant, { stage, previewOrigin });
     if ((auth.stage !== undefined && stage !== undefined && auth.stage !== stage) ||
         (auth.tokenEndpoint !== undefined && auth.tokenEndpoint !== `${base}${TOKEN_PATH}`)) {
@@ -89,6 +97,7 @@ export class ApiClient {
       origin: { value: bareOrigin, enumerable: true },
       stage: { value: stage ?? auth.stage, enumerable: true },
       auth: { value: auth, enumerable: true },
+      ...(apiVersion !== undefined ? { apiVersion: { value: apiVersion, enumerable: true } } : {}),
     });
     this.#apiPrefix = `${base.slice(bareOrigin.length)}${API_PREFIX}`;
     this.retry = retryPolicy(retry);
@@ -97,6 +106,7 @@ export class ApiClient {
     this.random = random;
     this.now = now;
     this.onRetry = onRetry;
+    this.onDeprecation = onDeprecation;
     for (const [name, namespace] of Object.entries(createNamespaces(this))) {
       Object.defineProperty(this, name, { value: namespace, enumerable: true });
     }
@@ -154,6 +164,9 @@ export class ApiClient {
     const url = this.url(path, query);
     const sendHeaders = { accept: 'application/json' };
     for (const [k, v] of Object.entries(headers)) sendHeaders[k.toLowerCase()] = String(v);
+    if (this.apiVersion && !Object.hasOwn(sendHeaders, 'x-tot-api-version') && !Object.hasOwn(sendHeaders, 'api-version')) {
+      sendHeaders['x-tot-api-version'] = this.apiVersion;
+    }
     let key;
     if (MUTATING.has(verb)) {
       key = idempotencyKey ?? newIdempotencyKey();
@@ -178,7 +191,20 @@ export class ApiClient {
         token = await this.auth.getAccessToken();
         const res = await this.send(url, { method: verb, headers: { ...sendHeaders, authorization: `Bearer ${token}` }, body: payload, signal });
         const result = await this.read(res);
-        if (res.ok) return { ...result, ...(key ? { idempotencyKey: key } : {}) };
+        if (res.ok) {
+          const deprecation = res.headers.get('deprecation') ?? undefined;
+          const sunset = res.headers.get('sunset') ?? undefined;
+          if ((deprecation || sunset) && typeof this.onDeprecation === 'function') {
+            this.onDeprecation({
+              apiVersion: res.headers.get('x-tot-api-version') ?? this.apiVersion,
+              deprecation,
+              sunset,
+              supportedVersions: res.headers.get('x-tot-api-supported-versions') ?? undefined,
+              path,
+            });
+          }
+          return { ...result, ...(key ? { idempotencyKey: key } : {}) };
+        }
         error = this.refusal(res, result, path);
       } catch (err) {
         if (!(err instanceof ConnectorError)) throw err;

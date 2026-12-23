@@ -4,6 +4,9 @@ All notable changes to the Storefront Devkit. Format loosely follows Keep a Chan
 
 ## Unreleased
 
+### Connector kit 1.6.0
+- Add `apiVersion` (`YYYY-MM-DD`, default `X-Tot-Api-Version` header) and `onDeprecation` (`Deprecation`/`Sunset` header observer) to `ApiClient`, and add `--pin` / `--pin --check` to `packages/connector-kit/scripts/vendor.mjs` keyed to the latest commit touching `packages/connector-kit/src` (plus optional `apiVersion` stamped from `openapi.yaml`'s `x-tot-api-versioning.currentStable`).
+
 ### Connector kit 1.5.0
 - Add edge-safe hosted-app continuous delivery (CD) helpers under `packages/connector-kit/src/hosted-cd/index.js` (re-exported from `packages/connector-kit/src/index.js` and typed in `packages/connector-kit/src/index.d.ts`, with zero `node:*` imports): `canonicalizeJson`, `computeCanonicalDigest`, `validateRelativeArtifactPath`, `validateArtifactFilePath`, `computeHostedReleaseDigestsFromEntries`, `findDestructiveDoMigrations`, `validateInfraDescriptor`, and `evaluateLocalCdReleaseDiff` (`scope: "local-digest-only"`).
 - Add Node-only filesystem artifact digest helper at `packages/connector-kit/src/hosted-cd/node.js` (`storefront-connector-kit/hosted-cd/node` export, never imported by `src/index.js`): `computeHostedReleaseDigests` with single-pass read, symlink/special-file refusal, and realpath containment.

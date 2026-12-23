@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSyn
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MANIFEST_NAME, VENDOR_DIR, checkAll, diffCopy, kitManifest, pinParityProblems, syncAll, vendorTargets } from '../scripts/vendor.mjs';
+import { MANIFEST_NAME, VENDOR_DIR, checkAll, diffCopy, diffPinnedCopy, kitManifest, pinParityProblems, syncAll, vendorTargets, vendorTo } from '../scripts/vendor.mjs';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const SRC = join(ROOT, 'packages/connector-kit/src');
@@ -264,31 +264,46 @@ test('pinParityProblems catches stale PIN.json kitVersion and mismatched KIT_VER
 test('--to --pin writes PIN.json with src commit + sha256s, upgrades cleanly, and --pin --check catches drift', () => {
   const script = join(ROOT, 'packages/connector-kit/scripts/vendor.mjs');
   const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  const srcDirty = spawnSync('git', ['-C', ROOT, 'status', '--porcelain', '--', 'packages/connector-kit/src'], { encoding: 'utf8' }).stdout.trim().length > 0;
+
+  // Deterministic pin/upgrade/drift round-trip (works even while editing packages/connector-kit/src)
+  const unitCopy = join(mkdtempSync(join(tmpdir(), 'kit-pin-unit-')), 'vendor', 'connector-kit');
+  const syntheticCommit = 'a'.repeat(40);
+  vendorTo(unitCopy, SRC, { pin: true, commit: syntheticCommit, apiVersion: '2026-12-01' });
+  assert.deepEqual(diffPinnedCopy(unitCopy, SRC, { commit: syntheticCommit }), []);
+  const unitPin = JSON.parse(readFileSync(join(unitCopy, 'PIN.json'), 'utf8'));
+  assert.equal(unitPin.source, 'tokenoftrust/storefront-devkit');
+  assert.equal(unitPin.path, 'packages/connector-kit/src');
+  assert.equal(unitPin.commit, syntheticCommit);
+  assert.equal(unitPin.apiVersion, '2026-12-01');
+  assert.deepEqual(Object.keys(unitPin.files), relativeFiles(SRC));
+
+  // Re-vendoring over an existing PIN.json succeeds without adopt
+  vendorTo(unitCopy, SRC, { pin: true, commit: syntheticCommit, apiVersion: '2026-12-01' });
+  // Tampering with PIN.json commit is caught by diffPinnedCopy
+  writeFileSync(join(unitCopy, 'PIN.json'), JSON.stringify({ ...unitPin, commit: '0'.repeat(40) }));
+  assert.match(diffPinnedCopy(unitCopy, SRC, { commit: syntheticCommit }).join('\n'), /mismatch PIN\.json: commit/);
+  // Tampering with a vendored file is refused without adopt
+  writeFileSync(join(unitCopy, 'PIN.json'), JSON.stringify(unitPin));
+  writeFileSync(join(unitCopy, 'api.js'), 'local edit');
+  assert.throws(() => vendorTo(unitCopy, SRC, { pin: true, commit: syntheticCommit }));
+  vendorTo(unitCopy, SRC, { pin: true, commit: syntheticCommit, adopt: true });
+  assert.deepEqual(diffPinnedCopy(unitCopy, SRC, { commit: syntheticCommit }), []);
+
+  // CLI path: refuses dirty packages/connector-kit/src fail-closed, or runs full CLI round-trip when clean
   const copy = join(mkdtempSync(join(tmpdir(), 'kit-pin-to-')), 'vendor', 'connector-kit');
-
   const first = run('--to', copy, '--pin');
-  assert.equal(first.status, 0, first.stderr);
-  assert.equal(run('--to', copy, '--pin', '--check').status, 0);
-
-  const pin = JSON.parse(readFileSync(join(copy, 'PIN.json'), 'utf8'));
-  assert.equal(pin.source, 'tokenoftrust/storefront-devkit');
-  assert.equal(pin.path, 'packages/connector-kit/src');
-  assert.match(pin.commit, /^[0-9a-f]{40}$/);
-  assert.deepEqual(Object.keys(pin.files), relativeFiles(SRC));
-
-  // Re-vendoring over an existing PIN.json succeeds without --adopt
-  assert.equal(run('--to', copy, '--pin').status, 0);
-
-  // Tampering with PIN.json commit fails --pin --check
-  writeFileSync(join(copy, 'PIN.json'), JSON.stringify({ ...pin, commit: '0'.repeat(40) }));
-  const skewed = run('--to', copy, '--pin', '--check');
-  assert.equal(skewed.status, 1);
-  assert.match(skewed.stderr, /mismatch PIN\.json: commit/);
-
-  // Tampering with a vendored file is refused without --adopt
-  writeFileSync(join(copy, 'PIN.json'), JSON.stringify(pin));
-  writeFileSync(join(copy, 'api.js'), 'local edit');
-  assert.equal(run('--to', copy, '--pin').status, 2);
-  assert.equal(run('--to', copy, '--pin', '--adopt').status, 0);
-  assert.equal(run('--to', copy, '--pin', '--check').status, 0);
+  if (srcDirty) {
+    assert.equal(first.status, 2);
+    assert.match(first.stderr, /uncommitted changes/);
+  } else {
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(run('--to', copy, '--pin', '--check').status, 0);
+    const pin = JSON.parse(readFileSync(join(copy, 'PIN.json'), 'utf8'));
+    assert.match(pin.commit, /^[0-9a-f]{40}$/);
+    writeFileSync(join(copy, 'PIN.json'), JSON.stringify({ ...pin, commit: '0'.repeat(40) }));
+    const skewed = run('--to', copy, '--pin', '--check');
+    assert.equal(skewed.status, 1);
+    assert.match(skewed.stderr, /mismatch PIN\.json: commit/);
+  }
 });

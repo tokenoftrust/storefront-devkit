@@ -137,14 +137,25 @@ export class TransportError extends ConnectorError {
 
 export function safeCode(value: unknown): string;
 
+export interface ApiDeprecationInfo {
+  apiVersion?: string;
+  deprecation?: string;
+  sunset?: string;
+  supportedVersions?: string;
+  path: string;
+}
+
 export interface ApiClientOptions extends StoreOptions {
   auth: { getAccessToken(): Promise<string>; invalidate?(token: string): void };
+  /** Last-tested dated Storefront API release (`YYYY-MM-DD`), sent as `X-Tot-Api-Version` by default. */
+  apiVersion?: string;
   retry?: Partial<RetryPolicy>;
   fetch?: typeof fetch;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   random?: () => number;
   now?: () => number;
   onRetry?: (info: { attempt: number; delayMs: number; error: ConnectorError }) => void;
+  onDeprecation?: (info: ApiDeprecationInfo) => void;
 }
 
 export interface ApiReadOptions {
@@ -195,6 +206,7 @@ export class ApiClient {
   constructor(options: ApiClientOptions);
   readonly origin: string;
   readonly stage?: 'preview' | 'publication';
+  readonly apiVersion?: string;
   readonly commerce: ApiNamespaces['commerce'];
   readonly catalog: ApiNamespaces['catalog'];
   readonly apps: ApiNamespaces['apps'];
